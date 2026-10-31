@@ -1,0 +1,20 @@
+.{
+	.name = .cmp,
+	.version = "0.0.0",
+	.fingerprint = 0x3586c8bd09369cfe,
+	.minimum_zig_version = "0.17.0",
+	.dependencies = .{
+		// See `zig fetch --save <url>` for a command-line interface for adding dependencies.
+		// .zunit = .{
+		// .url = "https://github.com/dariogriffo/zunit/archive/refs/tags/v2.3.0.tar.gz",
+		// .hash = "zunit-2.3.0-GSHuWFFbAQDChB0j5jRvAeYGV_m17dhp2SMzYERLS2uO",
+		// },
+	},
+	.paths = .{
+		"build.zig",
+		"build.zig.zon",
+		"src",
+		"tests",
+		"LICENSE",
+	},
+}
