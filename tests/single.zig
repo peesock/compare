@@ -159,11 +159,7 @@ test "char hardlink" {
 }
 
 test "non-existent" {
-	if (compareSingle("same-big-1", "file_of_lies")) |val| {
-		try expectEqual(Io.Dir.AccessError.FileNotFound, val);
-	} else |err| {
-		try expectEqual(Io.Dir.AccessError.FileNotFound, err);
-	}
+	try expectEqual(.noexist, try compareSingle("same-big-1", "file_of_lies"));
 }
 
 test "different filetypes" {

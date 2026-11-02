@@ -19,6 +19,7 @@ pub const CmpEql = enum {
 	directory,
 	incomparable,
 	magic,
+	noexist,
 	unknown,
 };
 
@@ -38,6 +39,8 @@ pub const CmpResult = union(CmpEql) {
 	incomparable: Kind,
 	/// Specific to linux procfs.
 	magic,
+	/// A file doesn't exist: 0 = file 1, 1 = file 2.
+	noexist: u1,
 	/// Unknown file, can't compare.
 	unknown,
 };
@@ -49,9 +52,14 @@ pub const Cmp = struct {
 
 	pub fn compare(self: Cmp, dir1: Io.Dir, dir2: Io.Dir, name1: []const u8, name2: []const u8)
 	anyerror!CmpResult {
-		const stat1: linux.Statx = try statx(dir1, name1);
-		const stat2: linux.Statx = try statx(dir2, name2);
-	
+		const stat1: linux.Statx = statx(dir1, name1) catch |err| {
+			if (err == Io.Dir.StatFileError.FileNotFound) return .{ .noexist = 0 };
+			return err;
+		};
+		const stat2: linux.Statx = statx(dir2, name2) catch |err| {
+			if (err == Io.Dir.StatFileError.FileNotFound) return .{ .noexist = 1 };
+			return err;
+		};
 		const kind = statxKind(stat1.mode);
 		const kind2 = statxKind(stat2.mode);
 		if (kind != kind2) return .{ .diffkind = .{ statxKind(stat1.mode), statxKind(stat2.mode) } };
@@ -141,10 +149,10 @@ pub const Dirs = struct {
 // make an iterator with an init function, please and thank you!
 pub const CmpIterator = struct {
 	cmp: Cmp,
-	// result: anyerror!CmpResult,
 	dirs: std.ArrayList(Dirs),
 	current_dirs: *Dirs,
-	name: []const u8,
+	name_buf: [256]u8 = undefined,
+	name: []u8 = undefined,
 
 	/// Also run deinit() to free resources.
 	pub fn init(alloc: std.mem.Allocator, io: Io, trunk_path: []const u8, branch_path: []const u8) !CmpIterator {
@@ -158,11 +166,11 @@ pub const CmpIterator = struct {
 			.trunk = trunk,
 			.branch = try cwd.openDir(io, branch_path, .{}),
 		});
+
 		return .{
 			.cmp = cmp,
 			.dirs = dirs,
 			.current_dirs = &dirs.items[0],
-			.name = undefined,
 		};
 	}
 
@@ -184,7 +192,9 @@ pub const CmpIterator = struct {
 				self.current_dirs = self.dirs.lastPtr() orelse return null;
 				continue;
 			};
-			self.name = dentry.name;
+			self.name = self.name_buf[0..dentry.name.len];
+			@memcpy(self.name, dentry.name);
+			// try self.name_buf.replaceRange(self.cmp.alloc, 0, dentry.name.len, dentry.name);
 			break;
 		}
 
@@ -213,6 +223,7 @@ pub const CmpIterator = struct {
 	}
 
 	pub const Func = *const fn (a: anyerror!CmpResult, b: *CmpIterator) anyerror!void;
+
 	/// Recursively iterate and run func for each result, in one shot.
 	pub fn iterateAll(
 	alloc: std.mem.Allocator,
@@ -249,7 +260,7 @@ fn statx(dir: Io.Dir, sub_path: []const u8) Io.Dir.StatFileError!linux.Statx {
 	const fd = dir.handle;
 	var statbuf: linux.Statx = undefined;
 	const opts: linux.STATX = .{
-		// .TYPE = true, // doesn't work??
+		.TYPE = true, // doesn't work??
 		.SIZE = true,
 		.INO = true,
 	};
