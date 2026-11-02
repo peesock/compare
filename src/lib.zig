@@ -212,6 +212,28 @@ pub const CmpIterator = struct {
 		});
 	}
 
+	pub const Func = *const fn (a: anyerror!CmpResult, b: *CmpIterator) anyerror!void;
+	/// Recursively iterate and run func for each result, in one shot.
+	pub fn iterateAll(
+	alloc: std.mem.Allocator,
+	io: Io,
+	trunk_path: []const u8,
+	branch_path: []const u8,
+	func: Func
+	) !void {
+		var iter = try CmpIterator.init(alloc, io, trunk_path, branch_path);
+		defer iter.deinit();
+		var res: anyerror!CmpResult = undefined;
+		while (true) {
+			if (iter.next()) |value| {
+				res = value orelse break;
+			} else |err| {
+				res = err;
+			}
+			try func(res, &iter);
+		}
+	}
+
 };
 
 fn readStreamingAll(file: Io.File, io: Io, buffer: []u8) Io.File.ReadStreamingError!void {
@@ -239,4 +261,3 @@ fn statx(dir: Io.Dir, sub_path: []const u8) Io.Dir.StatFileError!linux.Statx {
 		else => Io.Dir.StatFileError.Unexpected
 	};
 }
-

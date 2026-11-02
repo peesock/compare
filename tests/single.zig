@@ -32,7 +32,7 @@ fn setup() !void {
 	defer std.process.setCurrentDir(io, work) catch unreachable;
 
 	if (!make) return;
-	std.debug.print("Creating files in './work'\n", .{});
+	std.debug.print("Creating files in '{s}'\n", .{work_path});
 
 	var tmp: Io.File = undefined;
 	tmp = try work.createFile(io, "empty-1", .{});
@@ -106,15 +106,6 @@ fn setup() !void {
 }
 
 test "tests:beforeAll" { try setup(); }
-
-test "trolling!" {
-	print("AHHHHHH!!!\n", .{});
-	var iter: cmp.CmpIterator = try cmp.CmpIterator.init(gpa, io, "./test1", "./test2");
-	print("AHHHHHH!!!\n", .{});
-	defer iter.deinit();
-	while (try iter.next()) |_| {
-	}
-}
 
 test "regular same" {
 	try expectEqual(.same, try compareSingle("same-small-1", "same-small-2"));
