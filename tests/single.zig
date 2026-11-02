@@ -8,6 +8,7 @@ const io: Io = tst.io;
 const linux = std.os.linux;
 const gpa: std.mem.Allocator = tst.allocator;
 var arena = std.heap.ArenaAllocator.init(gpa);
+const print = std.debug.print;
 
 const cmp = @import("cmp");
 fn compareSingle(name1: []const u8, name2: []const u8) !cmp.CmpEql {
@@ -106,6 +107,15 @@ fn setup() !void {
 
 test "tests:beforeAll" { try setup(); }
 
+test "trolling!" {
+	print("AHHHHHH!!!\n", .{});
+	var iter: cmp.CmpIterator = try cmp.CmpIterator.init(gpa, io, "./test1", "./test2");
+	print("AHHHHHH!!!\n", .{});
+	defer iter.deinit();
+	while (try iter.next()) |_| {
+	}
+}
+
 test "regular same" {
 	try expectEqual(.same, try compareSingle("same-small-1", "same-small-2"));
 	try expectEqual(.same, try compareSingle("same-big-1", "same-big-2"));
@@ -137,7 +147,7 @@ test "symlink hardlink" {
 }
 
 test "directory" {
-	try expectEqual(.incomparable, try compareSingle("dir-1", "dir-2"));
+	try expectEqual(.directory, try compareSingle("dir-1", "dir-2"));
 }
 
 test "fifo" {

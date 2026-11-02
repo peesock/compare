@@ -8,25 +8,21 @@ const print = std.debug.print;
 const Kind = Io.File.Kind;
 const statxKind = Io.Threaded.statxKind;
 
-// ponder exposing file type
-/// Possible comparison results for files.
+// todo:
+// optimize allocators for compare() and friends
+
 pub const CmpEql = enum {
-	/// File content (or function) is the same.
 	same,
-	/// File content differs.
 	different,
-	/// File type differs.
 	diffkind,
-	/// Files link to the same inode.
 	link,
-	/// Files can't be compared (directories, FIFOs, sockets).
+	directory,
 	incomparable,
-	/// Specific to linux procfs.
 	magic,
-	/// Unknown file, can't compare.
 	unknown,
 };
 
+/// Possible results for file-by-file comparison.
 pub const CmpResult = union(CmpEql) {
 	/// File content (or function) is the same.
 	same: Kind,
@@ -36,7 +32,9 @@ pub const CmpResult = union(CmpEql) {
 	diffkind: struct { Kind, Kind },
 	/// Files link to the same inode.
 	link: Kind,
-	/// Files can't be compared (directories, FIFOs, sockets).
+	/// Files are directories (incomparable, but can be iterated).
+	directory,
+	/// Files can't be compared (FIFOs, sockets).
 	incomparable: Kind,
 	/// Specific to linux procfs.
 	magic,
@@ -48,11 +46,6 @@ pub const CmpResult = union(CmpEql) {
 pub const Cmp = struct {
 	io: Io,
 	alloc: std.mem.Allocator,
-
-	pub fn compareMirror(self: Cmp, trunk_path: Io.Dir, branch_path: Io.Dir, file_path: []const u8)
-	anyerror!CmpResult {
-		return self.compare(branch_path, trunk_path, file_path, file_path);
-	}
 
 	pub fn compare(self: Cmp, dir1: Io.Dir, dir2: Io.Dir, name1: []const u8, name2: []const u8)
 	anyerror!CmpResult {
@@ -78,7 +71,7 @@ pub const Cmp = struct {
 				defer file1.close(self.io);
 				const file2 = try dir2.openFile(self.io, name2, .{});
 				defer file2.close(self.io);
-				return if (try self.cmpData(file1, file2, bufsiz))
+				return if (try self.dataIsEqual(file1, file2, bufsiz))
 					.{ .same = .file } else .{ .different = .file };
 			},
 			.sym_link => {
@@ -100,7 +93,7 @@ pub const Cmp = struct {
 					if (stat1.rdev_major == stat2.rdev_major and stat1.rdev_minor == stat2.rdev_minor)
 					.{ .same = kind } else .{ .different = kind };
 			},
-			.directory,
+			.directory => return .directory,
 			.named_pipe,
 			.unix_domain_socket => {
 				return .{ .incomparable = kind };
@@ -109,26 +102,27 @@ pub const Cmp = struct {
 		}
 	}
 
+	/// Quickly compare 2 files.
 	pub fn compareSingle(alloc: std.mem.Allocator, io: Io, name1: []const u8, name2: []const u8) !CmpResult {
 		const cwd = Io.Dir.cwd();
 		const cmp: Cmp = .{ .alloc = alloc, .io = io };
 		return cmp.compare(cwd, cwd, name1, name2);
 	}
 
-	/// True if equal, false if not equal
-	fn cmpData(cmp: Cmp, file1: Io.File, file2: Io.File, buf_size: usize) !bool {
-		const buf1: []u8 = try cmp.alloc.alloc(u8, buf_size);
-		defer cmp.alloc.free(buf1);
-		const buf2: []u8 = try cmp.alloc.alloc(u8, buf_size);
-		defer cmp.alloc.free(buf2);
+	/// Compares file contents from file pointers using a buffer of buf_size.
+	fn dataIsEqual(self: Cmp, file1: Io.File, file2: Io.File, buf_size: usize) !bool {
+		const buf1: []u8 = try self.alloc.alloc(u8, buf_size);
+		defer self.alloc.free(buf1);
+		const buf2: []u8 = try self.alloc.alloc(u8, buf_size);
+		defer self.alloc.free(buf2);
 
 		var eos = false;
 		while (!eos) {
-			readStreamingAll(file1, cmp.io, buf1) catch |err| {
+			readStreamingAll(file1, self.io, buf1) catch |err| {
 				if (err != Io.File.ReadStreamingError.EndOfStream) return err;
 				eos = true;
 			};
-			readStreamingAll(file2, cmp.io, buf2) catch |err| {
+			readStreamingAll(file2, self.io, buf2) catch |err| {
 				if (err != Io.File.ReadStreamingError.EndOfStream) return err;
 				eos = true;
 			};
@@ -138,12 +132,87 @@ pub const Cmp = struct {
 	}
 };
 
-pub const CmpTree = struct {
+pub const Dirs = struct {
+	iter: Io.Dir.Iterator,
+	trunk: Io.Dir,
+	branch: Io.Dir,
 };
 
-// pub fn compareTree(cmp: Cmp, name1: []const u8, name2: []const u8) !CmpTree {
-	// const cwd = Io.Dir.cwd();
-// }
+// make an iterator with an init function, please and thank you!
+pub const CmpIterator = struct {
+	cmp: Cmp,
+	// result: anyerror!CmpResult,
+	dirs: std.ArrayList(Dirs),
+	current_dirs: *Dirs,
+	name: []const u8,
+
+	/// Also run deinit() to free resources.
+	pub fn init(alloc: std.mem.Allocator, io: Io, trunk_path: []const u8, branch_path: []const u8) !CmpIterator {
+		const cwd = Io.Dir.cwd();
+		const cmp: Cmp = .{ .alloc = alloc, .io = io };
+		var dirs = try std.ArrayList(Dirs).initCapacity(alloc, 1);
+		errdefer dirs.deinit(alloc);
+		const trunk = try cwd.openDir(io, trunk_path, .{ .iterate = true });
+		try dirs.append(alloc, .{
+			.iter = trunk.iterateAssumeFirstIteration(),
+			.trunk = trunk,
+			.branch = try cwd.openDir(io, branch_path, .{}),
+		});
+		return .{
+			.cmp = cmp,
+			.dirs = dirs,
+			.current_dirs = &dirs.items[0],
+			.name = undefined,
+		};
+	}
+
+	/// Frees resources.
+	pub fn deinit(self: *CmpIterator) void {
+		self.dirs.deinit(self.cmp.alloc);
+	}
+
+	// NOTE: figure out comptime to optimize for d_ino and d_type in Cmp.compare()
+	pub fn next(self: *CmpIterator) !?CmpResult {
+		self.current_dirs = self.dirs.lastPtr() orelse return null;
+		var dentry: Io.Dir.Entry = undefined;
+		while (true) {
+			dentry = self.current_dirs.iter.next(self.cmp.io) catch |err| {
+				self.dirsRemove();
+				return err;
+			} orelse {
+				self.dirsRemove();
+				self.current_dirs = self.dirs.lastPtr() orelse return null;
+				continue;
+			};
+			self.name = dentry.name;
+			break;
+		}
+
+		const result = try self.cmp.compare(self.current_dirs.branch, self.current_dirs.trunk, self.name, self.name);
+		if (result == .directory) {
+			self.dirsAdd() catch |err| {
+				print("Couldn't open dir '{s}'. Error: {any}\n", .{self.name, err});
+			};
+		}
+		return result;
+	}
+
+	fn dirsRemove(self: *CmpIterator) void {
+		self.current_dirs.trunk.close(self.cmp.io);
+		self.current_dirs.branch.close(self.cmp.io);
+		_ = self.dirs.pop() orelse unreachable;
+	}
+
+	fn dirsAdd(self: *CmpIterator) !void {
+		const trunk = try self.current_dirs.trunk.openDir(self.cmp.io, self.name, .{ .follow_symlinks = false, .iterate = true });
+		try self.dirs.append(self.cmp.alloc, .{
+			.iter = trunk.iterateAssumeFirstIteration(),
+			.trunk = trunk,
+			.branch = try self.current_dirs.branch.openDir(self.cmp.io, self.name, .{ .follow_symlinks = false }),
+		});
+	}
+
+};
 
 fn readStreamingAll(file: Io.File, io: Io, buffer: []u8) Io.File.ReadStreamingError!void {
 	var index: usize = 0;
