@@ -51,8 +51,14 @@ fn setup() !void {
 test "tests:beforeAll" { try setup(); }
 
 fn treeInfo(res: anyerror!Cmp.Result, iter: *TrunkIterator) anyerror!void {
-	print("{s}: {any}\n", .{ iter.name, @as(Cmp.ResultTag, try res) });
+	const path = try iter.fullName(alloc);
+	print("{s}: {any}\n", .{ path, @as(Cmp.ResultTag, try res) });
+	alloc.free(path);
 }
+
+const NameToResultTag = []struct {
+	[]const u8, Cmp.ResultTag
+};
 
 test "simple" {
 	try iterateAll("simple-1", "simple-2", treeInfo);

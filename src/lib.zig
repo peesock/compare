@@ -14,6 +14,7 @@ const Cmp = @This();
 
 // todo:
 // optimize allocators for compare() and friends
+// figure out comptime to optimize for d_ino and d_type in Cmp.compare()
 
 /// Possible results for file-by-file comparison.
 pub const Result = union(ResultTag) {
@@ -35,6 +36,8 @@ pub const Result = union(ResultTag) {
 	noexist: u1,
 	/// Unknown file, can't compare.
 	unknown,
+	/// Used for iterators --- directory has ended.
+	eod,
 };
 pub const ResultTag = enum {
 	same,
@@ -46,6 +49,7 @@ pub const ResultTag = enum {
 	magic,
 	noexist,
 	unknown,
+	eod,
 };
 
 io: Io,
@@ -146,14 +150,31 @@ pub const TrunkIterator = struct {
 		iter: Io.Dir.Iterator,
 		trunk: Io.Dir,
 		branch: Io.Dir,
+		// this gets large for windows. consider ArrayList
+		name_buf: [Io.Dir.max_name_bytes]u8 = undefined,
+		name_len: u16 = 0,
 	};
 	pub const Func = *const fn (a: anyerror!Result, b: *TrunkIterator) anyerror!void;
 
 	cmp: Cmp,
 	dirs: std.ArrayList(Dirs),
-	current_dirs: *Dirs,
-	name_buf: [256]u8 = undefined,
-	name: []u8 = undefined,
+	current: *Dirs,
+	result: Result = undefined,
+
+	/// Returns current name. Unsafe.
+	pub fn name(self: @This()) []const u8 {
+		return self.current.name_buf[0..self.current.name_len];
+	}
+
+	// Allocates current full path name. Must be freed by caller.
+	pub fn fullName(self: @This(), alloc: std.mem.Allocator) ![]const u8 {
+		var list = try std.ArrayList([]const u8).initCapacity(alloc, self.dirs.items.len);
+		defer list.deinit(alloc);
+		for (self.dirs.items) |*dir| {
+			list.appendAssumeCapacity(dir.name_buf[0..dir.name_len]);
+		}
+		return try std.fs.path.join(alloc, list.items);
+	}
 
 	/// Recursively iterate and run func for each result, in one shot.
 	pub fn iterateAll(
@@ -192,7 +213,7 @@ pub const TrunkIterator = struct {
 		return .{
 			.cmp = cmp,
 			.dirs = dirs,
-			.current_dirs = &dirs.items[0],
+			.current = &dirs.items[0],
 		};
 	}
 
@@ -201,47 +222,52 @@ pub const TrunkIterator = struct {
 		self.dirs.deinit(self.cmp.alloc);
 	}
 
-	// NOTE: figure out comptime to optimize for d_ino and d_type in Cmp.compare()
 	pub fn next(self: *TrunkIterator) !?Result {
-		self.current_dirs = self.dirs.lastPtr() orelse return null;
 		var dentry: Io.Dir.Entry = undefined;
-		while (true) {
-			dentry = self.current_dirs.iter.next(self.cmp.io) catch |err| {
+		if (self.result == .directory) {
+			const cname = self.name();
+			// add dir!
+			const trunk = try self.current.trunk.openDir(self.cmp.io, cname, .{ .follow_symlinks = false, .iterate = true });
+			var dirs = Dirs {
+				.iter = trunk.iterateAssumeFirstIteration(),
+				.trunk = trunk,
+				.branch = try self.current.branch.openDir(self.cmp.io, cname, .{ .follow_symlinks = false }),
+			};
+			// we want to preemptively reach into dentry to make sure it's iterable before committing to
+			// adding to self.dirs.
+			dentry = try dirs.iter.next(self.cmp.io) orelse {
+				// NOTE: may become reachable in future versions!
+				self.current = self.dirs.lastPtr() orelse unreachable;
+				return .eod;
+			};
+			self.current = try self.dirs.addOne(self.cmp.alloc);
+			self.current.* = dirs;
+
+		} else {
+			// iterate current dir!
+			self.current = self.dirs.lastPtr() orelse return null;
+			dentry = self.current.iter.next(self.cmp.io) catch |err| {
+				// strange error, but keep going anyway...
 				self.dirsRemove();
 				return err;
 			} orelse {
 				self.dirsRemove();
-				self.current_dirs = self.dirs.lastPtr() orelse return null;
-				continue;
-			};
-			self.name = self.name_buf[0..dentry.name.len];
-			@memcpy(self.name, dentry.name);
-			// try self.name_buf.replaceRange(self.cmp.alloc, 0, dentry.name.len, dentry.name);
-			break;
-		}
-
-		const result = try self.cmp.compare(self.current_dirs.branch, self.current_dirs.trunk, self.name, self.name);
-		if (result == .directory) {
-			self.dirsAdd() catch |err| {
-				print("Couldn't open dir '{s}'. Error: {any}\n", .{self.name, err});
+				// make exception for root dirs and return null
+				self.current = self.dirs.lastPtr() orelse return null;
+				return .eod;
 			};
 		}
-		return result;
+		self.current.name_len = @intCast(dentry.name.len);
+		@memcpy(self.current.name_buf[0..self.current.name_len], dentry.name);
+		// NOTE: handle permission denied?
+		self.result = try self.cmp.compare(self.current.branch, self.current.trunk, dentry.name, dentry.name);
+		return self.result;
 	}
 
 	fn dirsRemove(self: *TrunkIterator) void {
-		self.current_dirs.trunk.close(self.cmp.io);
-		self.current_dirs.branch.close(self.cmp.io);
+		self.current.trunk.close(self.cmp.io);
+		self.current.branch.close(self.cmp.io);
 		_ = self.dirs.pop() orelse unreachable;
-	}
-
-	fn dirsAdd(self: *TrunkIterator) !void {
-		const trunk = try self.current_dirs.trunk.openDir(self.cmp.io, self.name, .{ .follow_symlinks = false, .iterate = true });
-		try self.dirs.append(self.cmp.alloc, .{
-			.iter = trunk.iterateAssumeFirstIteration(),
-			.trunk = trunk,
-			.branch = try self.current_dirs.branch.openDir(self.cmp.io, self.name, .{ .follow_symlinks = false }),
-		});
 	}
 
 };

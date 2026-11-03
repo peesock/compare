@@ -72,6 +72,6 @@ pub fn build(b: *std.Build) void {
 	const run_test_tree = b.addRunArtifact(test_tree);
 
 	const test_step = b.step("test", "Run tests");
-	test_step.dependOn(&run_test_single.step);
 	test_step.dependOn(&run_test_tree.step);
+	run_test_tree.step.dependOn(&run_test_single.step);
 }
