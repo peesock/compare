@@ -1,6 +1,7 @@
 //! Tests whether file-by-file comparisons function correctly.
 
 const std = @import("std");
+const Cmp = @import("cmp");
 const tst = std.testing;
 const expectEqual = tst.expectEqual;
 const Io = std.Io;
@@ -10,9 +11,8 @@ const gpa: std.mem.Allocator = tst.allocator;
 var arena = std.heap.ArenaAllocator.init(gpa);
 const print = std.debug.print;
 
-const cmp = @import("cmp");
-fn compareSingle(name1: []const u8, name2: []const u8) !cmp.CmpEql {
-	return try cmp.Cmp.compareSingle(gpa, io, name1, name2);
+fn compareSingle(name1: []const u8, name2: []const u8) !Cmp.ResultTag {
+	return try Cmp.compareSingle(gpa, io, name1, name2);
 }
 
 fn setup() !void {

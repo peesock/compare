@@ -13,10 +13,11 @@ const alloc = alloc_wrapper.allocator();
 var arena = std.heap.ArenaAllocator.init(alloc);
 const print = std.debug.print;
 
-const cmp = @import("cmp");
+const Cmp = @import("cmp");
+const TrunkIterator = Cmp.TrunkIterator;
 
-fn iterateAll (trunk: []const u8, branch: []const u8, func: cmp.CmpIterator.Func) !void {
-	return cmp.CmpIterator.iterateAll(alloc, io, trunk, branch, func);
+fn iterateAll (trunk: []const u8, branch: []const u8, func: TrunkIterator.Func) !void {
+	return TrunkIterator.iterateAll(alloc, io, trunk, branch, func);
 }
 
 fn setup() !void {
@@ -49,8 +50,8 @@ fn setup() !void {
 
 test "tests:beforeAll" { try setup(); }
 
-fn treeInfo(res: anyerror!cmp.CmpResult, iter: *cmp.CmpIterator) anyerror!void {
-	print("{s}: {any}\n", .{ iter.name, res });
+fn treeInfo(res: anyerror!Cmp.Result, iter: *TrunkIterator) anyerror!void {
+	print("{s}: {any}\n", .{ iter.name, @as(Cmp.ResultTag, try res) });
 }
 
 test "simple" {
