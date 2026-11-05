@@ -15,6 +15,7 @@ const Cmp = @This();
 // todo:
 // optimize allocators for compare() and friends
 // figure out comptime to optimize for d_ino and d_type in Cmp.compare()
+// don't use anyerror
 
 /// Possible results for file-by-file comparison.
 pub const Result = union(ResultTag) {
@@ -154,7 +155,6 @@ pub const TrunkIterator = struct {
 		name_buf: [Io.Dir.max_name_bytes]u8 = undefined,
 		name_len: u16 = 0,
 	};
-	pub const Func = *const fn (a: anyerror!Result, b: *TrunkIterator) anyerror!void;
 
 	cmp: Cmp,
 	dirs: std.ArrayList(Dirs),
@@ -176,24 +176,27 @@ pub const TrunkIterator = struct {
 		return try std.fs.path.join(alloc, list.items);
 	}
 
+	pub const Func = *const fn (result: anyerror!Cmp.Result, iter: *TrunkIterator, data: *anyopaque) anyerror!void;
 	/// Recursively iterate and run func for each result, in one shot.
 	pub fn iterateAll(
 	alloc: std.mem.Allocator,
 	io: Io,
 	trunk_path: []const u8,
 	branch_path: []const u8,
-	func: Func
+	func: Func,
+	data: *anyopaque,
 ) !void {
 		var iter = try TrunkIterator.init(alloc, io, trunk_path, branch_path);
 		defer iter.deinit();
 		var res: anyerror!Result = undefined;
 		while (true) {
 			if (iter.next()) |value| {
-				res = value orelse break;
+				value orelse break;
+				res = iter.result;
 			} else |err| {
 				res = err;
 			}
-			try func(res, &iter);
+			try func(res, &iter, data);
 		}
 	}
 
@@ -222,7 +225,7 @@ pub const TrunkIterator = struct {
 		self.dirs.deinit(self.cmp.alloc);
 	}
 
-	pub fn next(self: *TrunkIterator) !?Result {
+	pub fn next(self: *TrunkIterator) !?void {
 		var dentry: Io.Dir.Entry = undefined;
 		if (self.result == .directory) {
 			const cname = self.name();
@@ -238,7 +241,8 @@ pub const TrunkIterator = struct {
 			dentry = try dirs.iter.next(self.cmp.io) orelse {
 				// NOTE: may become reachable in future versions!
 				self.current = self.dirs.lastPtr() orelse unreachable;
-				return .eod;
+				self.result = .eod;
+				return;
 			};
 			self.current = try self.dirs.addOne(self.cmp.alloc);
 			self.current.* = dirs;
@@ -254,14 +258,14 @@ pub const TrunkIterator = struct {
 				self.dirsRemove();
 				// make exception for root dirs and return null
 				self.current = self.dirs.lastPtr() orelse return null;
-				return .eod;
+				self.result = .eod;
+				return;
 			};
 		}
 		self.current.name_len = @intCast(dentry.name.len);
 		@memcpy(self.current.name_buf[0..self.current.name_len], dentry.name);
 		// NOTE: handle permission denied?
 		self.result = try self.cmp.compare(self.current.branch, self.current.trunk, dentry.name, dentry.name);
-		return self.result;
 	}
 
 	fn dirsRemove(self: *TrunkIterator) void {
