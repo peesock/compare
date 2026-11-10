@@ -65,10 +65,6 @@ pub fn build(b: *std.Build) void {
 
 	const run_test_single = b.addRunArtifact(test_single);
 
-	// const exe_tests = b.addTest(.{
-	// .root_module = exe.root_module,
-	// });
-
 	const run_test_tree = b.addRunArtifact(test_tree);
 
 	const test_step = b.step("test", "Run tests");

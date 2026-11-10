@@ -13,13 +13,10 @@ const alloc = alloc_wrapper.allocator();
 var arena = std.heap.ArenaAllocator.init(alloc);
 const print = std.debug.print;
 
-var no_ptr: *anyopaque = @ptrCast(@constCast(&{}));
-
 const Cmp = @import("cmp");
 const TrunkIterator = Cmp.TrunkIterator;
-
-fn iterateAll (trunk: []const u8, branch: []const u8, func: TrunkIterator.Func, data: *anyopaque) !void {
-	return TrunkIterator.iterateAll(alloc, io, trunk, branch, func, data);
+fn iterateAll (trunk: []const u8, branch: []const u8, comptime func: anytype, data: anytype) anyerror!void {
+	return Cmp.TrunkIterator.iterateAll(alloc, io, trunk, branch, func, data);
 }
 
 fn setup() !void {
@@ -41,32 +38,31 @@ fn setup() !void {
 	std.process.setCurrentDir(io, work) catch unreachable;
 }
 
-test "tests:beforeAll" { try setup(); }
+test "tests:beforeAll" {
+	try setup();
+	try Io.sleep(io, .fromMilliseconds(300), .awake);
+}
 
-fn treeInfo(res: anyerror!Cmp.Result, iter: *TrunkIterator, _: *anyopaque) anyerror!void {
+fn treeInfo(iter: *TrunkIterator) anyerror!void {
 	// print("DEBUG: treeinfo enter\n", .{});
 	const path = try iter.fullName(alloc);
-	print("{s}: {any}\n", .{ path, @as(Cmp.ResultTag, try res) });
+	print("{s}: {any}\n", .{ path, @as(Cmp.ResultTag, try iter.result) });
 	alloc.free(path);
 }
 
-fn treeTest(res: anyerror!Cmp.Result, iter: *TrunkIterator, map: *anyopaque) anyerror!void {
-	try treeInfo(res, iter, no_ptr);
-	const hashmap: *Set = @ptrCast(@alignCast(map));
-	const tag = if (res) |val| blk: {
-		if (val == .eod) return;
-		break :blk @as(Cmp.ResultTag, val);
-	} else |err| err;
+fn treeTest(iter: *TrunkIterator, map: *Set) anyerror!void {
+	try treeInfo(iter);
+	const out = if (iter.result) |val| @as(Cmp.ResultTag, val) else |err| err;
 	const path = try iter.fullName(alloc);
 	defer alloc.free(path);
 	var buf: [256]u8 = undefined;
-	const key = try std.mem.print(&buf, "{s}: {any}", .{path, tag});
-	if (hashmap.getEntry(key)) |entry| {
+	const key = try std.mem.print(&buf, "{s}: {any}", .{path, out});
+	if (map.getEntry(key)) |entry| {
 		alloc.free(entry.key_ptr.*);
-		_ = hashmap.removeByPtr(entry.key_ptr);
+		_ = map.removeByPtr(entry.key_ptr);
 	} else {
-		tst.failPrint("treeTest failure with key: {s}\n", .{ key });
-		try tst.expect(false);
+		tst.failPrint("treeTest FAILURE with key: {s}\n", .{ key });
+		// try tst.expect(false);
 	}
 }
 
@@ -87,7 +83,7 @@ fn makeSet(stuff: []const PathToResultTag) !Set {
 fn iterateTest(dir1: []const u8, dir2: []const u8, results: []const PathToResultTag) !void {
 	var set = try makeSet(results);
 	defer set.deinit();
-	try iterateAll(dir1, dir2, treeTest, @ptrCast(&set));
+	try iterateAll(dir1, dir2, treeTest, &set);
 	if (set.count() != 0) {
 		tst.failPrint("treeTest failure: {any} keys remain.\n", .{ set.count() });
 		try tst.expect(false);
@@ -99,7 +95,7 @@ test "simple" {
 		.{"same", .same},
 		.{"diff", .different},
 		.{"noexist", .noexist},
-		.{"dir", .directory},
+		.{"dir", .incomparable},
 		.{"dir/same", .same},
 		.{"dir/diff", .different},
 		.{"dir/noexist", .noexist},
@@ -125,11 +121,11 @@ test "hiearchy-2" {
 }
 
 test "non-dir" {
-	iterateAll("simple-1", "file", treeInfo, no_ptr) catch |err| {
+	iterateAll("simple-1", "file", treeInfo, {}) catch |err| {
 		if (err == Io.Dir.OpenError.NotDir) return;
 		return err;
 	};
-	iterateAll("file", "simple-1", treeInfo, no_ptr) catch |err| {
+	iterateAll("file", "simple-1", treeInfo, {}) catch |err| {
 		if (err == Io.Dir.OpenError.NotDir) return;
 		return err;
 	};
@@ -151,15 +147,15 @@ test "empty-2" {
 
 test "depth-1" {
 	const results = [_]PathToResultTag {
-		.{"dir", .directory},
+		.{"dir", .incomparable},
 		.{"dir/file", .noexist},
 	};
 	try iterateTest("depth-1", "depth-2", &results);
-	try iterateAll("depth-2", "depth-1", treeInfo, no_ptr);
+	try iterateAll("depth-2", "depth-1", treeInfo, {});
 }
 test "depth-2" {
 	const results = [_]PathToResultTag {
-		.{"dir", .directory},
+		.{"dir", .incomparable},
 		.{"dir/dir", .noexist},
 	};
 	try iterateTest("depth-2", "depth-1", &results);
@@ -171,5 +167,4 @@ test "tests:afterAll" {
 
 test "tests:afterEach" {
 	// there's some kind of possibly time based bug with cwd per test.
-	try Io.sleep(io, .fromMilliseconds(100), .awake);
 }

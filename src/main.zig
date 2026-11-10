@@ -5,7 +5,10 @@ const print = std.debug.print;
 
 const cmp = @import("cmp");
 
-// read args and print
+// feature list:
+// compare files and show result, with or without names
+// compare trees and show result, with 1 name per result
+// filter files based on result
 pub fn main(init: std.process.Init) !void {
 	// Prints to stderr, unbuffered, ignoring potential errors.
 	print("All your {s} are belong to us.\n", .{"codebase"});
