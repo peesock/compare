@@ -28,15 +28,14 @@ pub const Result = union(ResultTag) {
 	/// File content differs.
 	different: Kind,
 	/// File type differs.
-	diffkind: struct { Kind, Kind },
+	diffkind,
+	// diffkind: struct { Kind, Kind },
 	/// Files link to the same inode.
 	link: Kind,
 	/// Files can't be compared (directories, FIFOs, sockets).
 	incomparable: Kind,
-	/// Specific to linux procfs.
-	magic,
 	/// A file operation returned an error.
-	err: struct { FileError, enum { file1, file2 }},
+	err: struct { FileError, usize },
 	/// Unknown file, can't compare.
 	unknown,
 };
@@ -46,9 +45,13 @@ pub const ResultTag = enum {
 	diffkind,
 	link,
 	incomparable,
-	magic,
 	err,
 	unknown,
+};
+
+pub const Input = struct {
+	dir: Io.Dir,
+	name: []const u8,
 };
 
 io: Io,
@@ -58,73 +61,110 @@ alloc: std.mem.Allocator,
 pub fn compareSingle(alloc: std.mem.Allocator, io: Io, name1: []const u8, name2: []const u8) !Result {
 	const cwd = Io.Dir.cwd();
 	const cmp: Cmp = .{ .alloc = alloc, .io = io };
-	return cmp.compare(cwd, cwd, name1, name2);
+	var args = [_]Input { .{ .dir = cwd, .name = name1 }, .{ .dir = cwd, .name = name2 } };
+	return cmp.compare(&args);
 }
 
-/// Compare 2 files given 2 parent directories and 2 names.
-pub fn compare(self: @This(), dir1: Io.Dir, dir2: Io.Dir, name1: []const u8, name2: []const u8)
-!Result {
-	const stat1: linux.Statx = utils.statx(dir1, name1) catch |err| return .{ .err = .{ err, .file1 } };
-	const stat2: linux.Statx = utils.statx(dir2, name2) catch |err| return .{ .err = .{ err, .file2 } };
-	const kind = statxKind(stat1.mode);
-	const kind2 = statxKind(stat2.mode);
-	if (kind != kind2) return .{ .diffkind = .{ statxKind(stat1.mode), statxKind(stat2.mode) } };
-	if (
-		stat1.dev_major == stat2.dev_major and
-		stat1.dev_minor == stat2.dev_minor and
-		stat1.ino == stat2.ino
-	) return .{ .link = kind };
+/// Compare number of files given slice of parent directories and slice of filenames.
+pub fn compare(self: @This(), input: []Input) !Result {
+	std.debug.assert(input.len >= 2);
+	const len = input.len;
+	const stats: []linux.Statx = try self.alloc.alloc(linux.Statx, input.len);
+	defer self.alloc.free(stats);
+	for (input, 0..) |item, i| {
+		stats[i] = utils.statx(item.dir, item.name) catch |err| return .{ .err = .{ err, i } };
+	}
+	const kinds: []Kind = try self.alloc.alloc(Kind, input.len);
+	defer self.alloc.free(kinds);
+	for (stats, 0..) |stat, i| {
+		kinds[i] = statxKind(stat.mode);
+	}
+	var i: usize = 1;
+	var link = true;
+	const kind = kinds[0];
+	while (i < len) : (i += 1) {
+			if (kind != kinds[i]) return .diffkind;
+			if (link) {
+				if (
+				stats[0].ino       != stats[i].ino       or
+				stats[0].dev_minor != stats[i].dev_minor or
+				stats[0].dev_major != stats[i].dev_major
+				) link = false;
+			}
+	}
+	if (link) return .{ .link = kind };
 
 	switch (kind) {
 
 		.file => {
-			if (stat1.size != stat2.size) return .{ .different = kind };
-			const bufsiz = 2 * if (stat1.blksize >= stat2.blksize)
-				stat1.blksize else stat2.blksize;
-			const file1 = dir1.openFile(self.io, name1, .{}) catch |err| return .{ .err = .{ err, .file1 } };
-			defer file1.close(self.io);
-			const file2 = dir2.openFile(self.io, name2, .{}) catch |err| return .{ .err = .{ err, .file2 } };
-			defer file2.close(self.io);
+			i = 1;
+			var bufsiz: usize = stats[0].blksize;
+			while (i < len) : (i += 1) {
+				if (stats[0].size != stats[i].size) return .{ .different = kind };
+				if (stats[i].blksize > bufsiz) bufsiz = stats[i].blksize;
+			}
+			bufsiz *= 4;
 
 			// note: try using 1 allocation and 2 slices
-			const buf1: []u8 = try self.alloc.alloc(u8, bufsiz);
-			defer self.alloc.free(buf1);
-			const buf2: []u8 = try self.alloc.alloc(u8, bufsiz);
-			defer self.alloc.free(buf2);
+			const buf0: []u8 = try self.alloc.alloc(u8, bufsiz);
+			defer self.alloc.free(buf0);
+			const buf: []u8 = try self.alloc.alloc(u8, bufsiz);
+			defer self.alloc.free(buf);
 
+			const file0 = input[0].dir.openFile(self.io, input[0].name, .{}) catch |err| return .{ .err = .{ err, 0 } };
+			defer file0.close(self.io);
+			i = 1;
+			var file: Io.File = undefined;
 			var eos = false;
-			while (!eos) {
-				utils.readStreamingAll(file1, self.io, buf1) catch |err| {
-					if (err != Io.File.ReadStreamingError.EndOfStream) return .{ .err = .{ err, .file1 } };
-					eos = true;
-				};
-				utils.readStreamingAll(file2, self.io, buf2) catch |err| {
-					if (err != Io.File.ReadStreamingError.EndOfStream) return .{ .err = .{ err, .file2 } };
-					eos = true;
-				};
-				if (!std.mem.eql(u8, buf1, buf2)) return .{ .different = kind };
+			while (i < len) : (i += 1) {
+				file = input[i].dir.openFile(self.io, input[i].name, .{}) catch |err| return .{ .err = .{ err, i } };
+				defer file.close(self.io);
+				eos = false;
+				while (!eos) {
+					utils.readStreamingAll(file0, self.io, buf0) catch |err| {
+						if (err != Io.File.ReadStreamingError.EndOfStream) return .{ .err = .{ err, 0 } };
+						eos = true;
+					};
+					utils.readStreamingAll(file, self.io, buf) catch |err| {
+						if (err != Io.File.ReadStreamingError.EndOfStream) return .{ .err = .{ err, i } };
+						eos = true;
+					};
+					if (!std.mem.eql(u8, buf0, buf)) return .{ .different = kind };
+				}
+			}
+
+			return .{ .same = kind };
+		},
+
+		.sym_link => {
+			i = 1;
+			const size = stats[0].size;
+			while (i < len) : (i += 1) {
+				if (size != stats[i].size) return .{ .different = kind };
+			}
+			if (size == 0) return .{ .incomparable = .unknown }; // linux "magic" symlink
+			const buf0 = try self.alloc.alloc(u8, size);
+			defer self.alloc.free(buf0);
+			const buf = try self.alloc.alloc(u8, size);
+			defer self.alloc.free(buf);
+
+			i = 1;
+			_ = try input[0].dir.readLink(self.io, input[0].name, buf0);
+			while (i < len) : (i += 1) {
+				_ = try input[i].dir.readLink(self.io, input[i].name, buf);
+				if (!std.mem.eql(u8, buf0, buf)) return .{ .different = kind };
 			}
 			return .{ .same = kind };
 
 		},
-		.sym_link => {
-			if (stat1.size != stat2.size) return .{ .different = kind };
-			if (stat1.size == 0) return .magic;
-			const buf1 = try self.alloc.alloc(u8, stat1.size);
-			defer self.alloc.free(buf1);
-			const buf2 = try self.alloc.alloc(u8, stat1.size);
-			defer self.alloc.free(buf2);
-
-			_ = try dir1.readLink(self.io, name1, buf1);
-			_ = try dir2.readLink(self.io, name2, buf2);
-			return if (std.mem.eql(u8, buf1, buf2))
-				.{ .same = .sym_link } else .{ .different = .sym_link };
-		},
 		.block_device,
 		.character_device => {
-			return
-				if (stat1.rdev_major == stat2.rdev_major and stat1.rdev_minor == stat2.rdev_minor)
-				.{ .same = kind } else .{ .different = kind };
+			i = 1;
+			while (i < len) : (i += 1) {
+				if (stats[0].rdev_minor != stats[i].rdev_minor or stats[0].rdev_major != stats[i].rdev_major)
+					return .{ .different = kind };
+			}
+			return .{ .same = kind };
 		},
 		.directory,
 		.named_pipe,
@@ -138,18 +178,16 @@ pub fn compare(self: @This(), dir1: Io.Dir, dir2: Io.Dir, name1: []const u8, nam
 pub const TrunkIterator = struct {
 	pub const Dir = struct {
 		dir: Io.Dir,
-		iter: Io.Dir.Iterator = undefined,
-		// this gets large for windows. consider ArrayList
-		name_buf: [Io.Dir.max_name_bytes]u8 = undefined,
+		name_buf: [Io.Dir.max_name_bytes]u8 = undefined, // this gets large for windows.
 		name_len: u16 = 0,
 
-		// note: pointer??
 		pub fn name(self: *const @This()) []const u8 {
 			return self.name_buf[0..self.name_len];
 		}
 	};
 
 	pub const Dirs = struct {
+		iter: Io.Dir.Iterator,
 		trunk: Dir,
 		branch: Dir,
 	};
@@ -165,13 +203,9 @@ pub const TrunkIterator = struct {
 		const trunk = try cwd.openDir(cmp.io, trunk_path, .{ .follow_symlinks = false, .iterate = true });
 		const branch = try cwd.openDir(cmp.io, branch_path, .{ .follow_symlinks = false });
 		const dirs = Dirs {
-			.trunk = Dir {
-				.dir = trunk,
-				.iter = trunk.iterate(),
-			},
-			.branch = Dir {
-				.dir = branch,
-			},
+			.iter = trunk.iterate(),
+			.trunk = .{ .dir = trunk },
+			.branch = .{ .dir = branch },
 		};
 		var dirsList = try std.ArrayList(Dirs).initCapacity(cmp.alloc, 1);
 		// errdefer dirsList.deinit(alloc);
@@ -209,8 +243,8 @@ pub const TrunkIterator = struct {
 
 	pub fn next(self: *TrunkIterator) !?void {
 		if (self.result == .incomparable and self.result.incomparable == .directory) {
-			const trunk_name = self.current.trunk.name();
 			// add dir!
+			const trunk_name = self.current.trunk.name();
 			errdefer self.result = .unknown;
 			const trunk = try self.current.trunk.dir.openDir(self.cmp.io, trunk_name, .{
 				.follow_symlinks = false,
@@ -220,13 +254,9 @@ pub const TrunkIterator = struct {
 				.follow_symlinks = false
 			});
 			const dirs = Dirs{
-				.trunk = Dir {
-					.dir = trunk,
-					.iter = trunk.iterate(),
-				},
-				.branch = Dir {
-					.dir = branch,
-				},
+				.iter = trunk.iterate(),
+				.trunk = .{ .dir = trunk },
+				.branch = .{ .dir = branch },
 			};
 			self.current = try self.dirsList.addOne(self.cmp.alloc);
 			self.current.* = dirs;
@@ -236,7 +266,7 @@ pub const TrunkIterator = struct {
 		while (true) {
 			// iterate current dir!
 			self.current = self.dirsList.lastPtr() orelse return null;
-			dentry = self.current.trunk.iter.next(self.cmp.io) catch |err| {
+			dentry = self.current.iter.next(self.cmp.io) catch |err| {
 				// strange error, but keep going anyway...
 				self.dirsRemove();
 				return err;
@@ -249,7 +279,11 @@ pub const TrunkIterator = struct {
 		self.current.trunk.name_len = @intCast(dentry.name.len);
 		@memcpy(self.current.trunk.name_buf[0..dentry.name.len], dentry.name);
 
-		self.result = try self.cmp.compare(self.current.branch.dir, self.current.trunk.dir, dentry.name, dentry.name);
+		var args = [_]Input {
+			.{ .dir = self.current.branch.dir, .name = dentry.name },
+			.{ .dir = self.current.trunk.dir, .name = dentry.name },
+		};
+		self.result = try self.cmp.compare(&args);
 	}
 
 	fn dirsRemove(self: *TrunkIterator) void {
