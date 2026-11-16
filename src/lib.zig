@@ -157,7 +157,7 @@ pub const TrunkIterator = struct {
 	cmp: Cmp,
 	dirsList: std.ArrayList(Dirs),
 	current: *Dirs,
-	result: Result = undefined,
+	result: Result = .unknown,
 
 	/// Also run deinit() to free resources.
 	pub fn init(cmp: Cmp, trunk_path: []const u8, branch_path: []const u8) !TrunkIterator {
@@ -209,10 +209,16 @@ pub const TrunkIterator = struct {
 
 	pub fn next(self: *TrunkIterator) !?void {
 		if (self.result == .incomparable and self.result.incomparable == .directory) {
+			const trunk_name = self.current.trunk.name();
 			// add dir!
-			self.result = .unknown;
-			const trunk = try self.current.trunk.dir.openDir(self.cmp.io, self.current.trunk.name(), .{ .follow_symlinks = false, .iterate = true });
-			const branch = try self.current.branch.dir.openDir(self.cmp.io, self.current.trunk.name(), .{ .follow_symlinks = false });
+			errdefer self.result = .unknown;
+			const trunk = try self.current.trunk.dir.openDir(self.cmp.io, trunk_name, .{
+				.follow_symlinks = false,
+				.iterate = true
+			});
+			const branch = try self.current.branch.dir.openDir(self.cmp.io, trunk_name, .{
+				.follow_symlinks = false
+			});
 			const dirs = Dirs{
 				.trunk = Dir {
 					.dir = trunk,
@@ -224,8 +230,8 @@ pub const TrunkIterator = struct {
 			};
 			self.current = try self.dirsList.addOne(self.cmp.alloc);
 			self.current.* = dirs;
-
 		}
+
 		var dentry: Io.Dir.Entry = undefined;
 		while (true) {
 			// iterate current dir!
@@ -236,8 +242,6 @@ pub const TrunkIterator = struct {
 				return err;
 			} orelse {
 				self.dirsRemove();
-				// make exception for root dirs and return null
-				self.current = self.dirsList.lastPtr() orelse return null;
 				continue;
 			};
 			break;
@@ -245,7 +249,6 @@ pub const TrunkIterator = struct {
 		self.current.trunk.name_len = @intCast(dentry.name.len);
 		@memcpy(self.current.trunk.name_buf[0..dentry.name.len], dentry.name);
 
-		// NOTE: handle permission denied?
 		self.result = try self.cmp.compare(self.current.branch.dir, self.current.trunk.dir, dentry.name, dentry.name);
 	}
 

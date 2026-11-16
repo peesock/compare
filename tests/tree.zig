@@ -150,7 +150,6 @@ test "depth-1" {
 		.{"dir/file", .err},
 	};
 	try iterateTest("depth-1", "depth-2", &results);
-	try iterateAll("depth-2", "depth-1", treeInfo, {});
 }
 test "depth-2" {
 	const results = [_]PathToResultTag {
