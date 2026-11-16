@@ -159,7 +159,10 @@ test "char hardlink" {
 }
 
 test "non-existent" {
-	try expectEqual(.noexist, try compareSingle("same-big-1", "file_of_lies"));
+	const out1 = try Cmp.compareSingle(gpa, io, "same-big-1", "file_of_lies");
+	try expectEqual(Cmp.Result{ .err = .{ error.FileNotFound, .file2 }}, out1);
+	const out2 = try Cmp.compareSingle(gpa, io, "file_of_lies", "same-big-1");
+	try expectEqual(Cmp.Result{ .err = .{ error.FileNotFound, .file1 }}, out2);
 }
 
 test "different filetypes" {

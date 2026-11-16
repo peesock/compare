@@ -44,19 +44,17 @@ test "tests:beforeAll" {
 }
 
 fn treeInfo(iter: *TrunkIterator) anyerror!void {
-	// print("DEBUG: treeinfo enter\n", .{});
 	const path = try iter.fullName(alloc);
-	print("{s}: {any}\n", .{ path, @as(Cmp.ResultTag, try iter.result) });
+	print("{s}: {any}\n", .{ path, @as(Cmp.ResultTag, iter.result) });
 	alloc.free(path);
 }
 
 fn treeTest(iter: *TrunkIterator, map: *Set) anyerror!void {
 	try treeInfo(iter);
-	const out = if (iter.result) |val| @as(Cmp.ResultTag, val) else |err| err;
 	const path = try iter.fullName(alloc);
 	defer alloc.free(path);
 	var buf: [256]u8 = undefined;
-	const key = try std.mem.print(&buf, "{s}: {any}", .{path, out});
+	const key = try std.mem.print(&buf, "{s}: {any}", .{path, @as(Cmp.ResultTag, iter.result)});
 	if (map.getEntry(key)) |entry| {
 		alloc.free(entry.key_ptr.*);
 		_ = map.removeByPtr(entry.key_ptr);
@@ -76,6 +74,7 @@ fn makeSet(stuff: []const PathToResultTag) !Set {
 		const tmp = try std.mem.print(buf, "{s}: {any}", .{item.@"0", item.@"1"});
 		buf = try alloc.realloc(buf, tmp.len);
 		try set.put(buf, {});
+		// print("ADDED: {s}\n", .{buf});
 	}
 	return set;
 }
@@ -94,11 +93,11 @@ test "simple" {
 	const results = [_]PathToResultTag {
 		.{"same", .same},
 		.{"diff", .different},
-		.{"noexist", .noexist},
+		.{"noexist", .err},
 		.{"dir", .incomparable},
 		.{"dir/same", .same},
 		.{"dir/diff", .different},
-		.{"dir/noexist", .noexist},
+		.{"dir/noexist", .err},
 	};
 	try iterateTest("./simple-1", "./simple-2", &results);
 }
@@ -107,8 +106,8 @@ test "hiearchy-1" {
 	const results = [_]PathToResultTag {
 		.{"same", .same},
 		.{"diff", .different},
-		.{"noexist", .noexist},
-		.{"hiearchy", .noexist},
+		.{"noexist", .err},
+		.{"hiearchy", .err},
 	};
 	try iterateTest("./hiearchy", "./hiearchy/hiearchy", &results);
 }
@@ -137,10 +136,10 @@ test "empty-1" {
 }
 test "empty-2" {
 	const results = [_]PathToResultTag {
-		.{"same", .noexist},
-		.{"diff", .noexist},
-		.{"noexist", .noexist},
-		.{"dir", .noexist},
+		.{"same", .err},
+		.{"diff", .err},
+		.{"noexist", .err},
+		.{"dir", .err},
 	};
 	try iterateTest("simple-1", "empty", &results);
 }
@@ -148,7 +147,7 @@ test "empty-2" {
 test "depth-1" {
 	const results = [_]PathToResultTag {
 		.{"dir", .incomparable},
-		.{"dir/file", .noexist},
+		.{"dir/file", .err},
 	};
 	try iterateTest("depth-1", "depth-2", &results);
 	try iterateAll("depth-2", "depth-1", treeInfo, {});
@@ -156,15 +155,11 @@ test "depth-1" {
 test "depth-2" {
 	const results = [_]PathToResultTag {
 		.{"dir", .incomparable},
-		.{"dir/dir", .noexist},
+		.{"dir/dir", .err},
 	};
 	try iterateTest("depth-2", "depth-1", &results);
 }
 
 test "tests:afterAll" {
 	_ = alloc_wrapper.deinit();
-}
-
-test "tests:afterEach" {
-	// there's some kind of possibly time based bug with cwd per test.
 }

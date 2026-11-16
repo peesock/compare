@@ -12,10 +12,14 @@ const statxKind = Io.Threaded.statxKind;
 
 const Cmp = @This();
 
+pub const FileError = Io.Dir.StatFileError || Io.Dir.AccessError || Io.File.ReadStreamingError;
+
 // todo:
 // optimize allocators for compare() and friends
 // figure out comptime to optimize for d_ino and d_type in Cmp.compare()
-// don't use anyerror
+//
+// future todo:
+// arbitrary number of comparisons using arraylist instead of binary file pairs
 
 /// Possible results for file-by-file comparison.
 pub const Result = union(ResultTag) {
@@ -31,8 +35,8 @@ pub const Result = union(ResultTag) {
 	incomparable: Kind,
 	/// Specific to linux procfs.
 	magic,
-	/// A file doesn't exist: 0 = file 1, 1 = file 2.
-	noexist: u1,
+	/// A file operation returned an error.
+	err: struct { FileError, enum { file1, file2 }},
 	/// Unknown file, can't compare.
 	unknown,
 };
@@ -43,7 +47,7 @@ pub const ResultTag = enum {
 	link,
 	incomparable,
 	magic,
-	noexist,
+	err,
 	unknown,
 };
 
@@ -59,15 +63,9 @@ pub fn compareSingle(alloc: std.mem.Allocator, io: Io, name1: []const u8, name2:
 
 /// Compare 2 files given 2 parent directories and 2 names.
 pub fn compare(self: @This(), dir1: Io.Dir, dir2: Io.Dir, name1: []const u8, name2: []const u8)
-anyerror!Result {
-	const stat1: linux.Statx = utils.statx(dir1, name1) catch |err| {
-		if (err == Io.Dir.StatFileError.FileNotFound) return .{ .noexist = 0 };
-		return err;
-	};
-	const stat2: linux.Statx = utils.statx(dir2, name2) catch |err| {
-		if (err == Io.Dir.StatFileError.FileNotFound) return .{ .noexist = 1 };
-		return err;
-	};
+!Result {
+	const stat1: linux.Statx = utils.statx(dir1, name1) catch |err| return .{ .err = .{ err, .file1 } };
+	const stat2: linux.Statx = utils.statx(dir2, name2) catch |err| return .{ .err = .{ err, .file2 } };
 	const kind = statxKind(stat1.mode);
 	const kind2 = statxKind(stat2.mode);
 	if (kind != kind2) return .{ .diffkind = .{ statxKind(stat1.mode), statxKind(stat2.mode) } };
@@ -83,12 +81,31 @@ anyerror!Result {
 			if (stat1.size != stat2.size) return .{ .different = kind };
 			const bufsiz = 2 * if (stat1.blksize >= stat2.blksize)
 				stat1.blksize else stat2.blksize;
-			const file1 = try dir1.openFile(self.io, name1, .{});
+			const file1 = dir1.openFile(self.io, name1, .{}) catch |err| return .{ .err = .{ err, .file1 } };
 			defer file1.close(self.io);
-			const file2 = try dir2.openFile(self.io, name2, .{});
+			const file2 = dir2.openFile(self.io, name2, .{}) catch |err| return .{ .err = .{ err, .file2 } };
 			defer file2.close(self.io);
-			return if (try self.dataIsEqual(file1, file2, bufsiz))
-				.{ .same = .file } else .{ .different = .file };
+
+			// note: try using 1 allocation and 2 slices
+			const buf1: []u8 = try self.alloc.alloc(u8, bufsiz);
+			defer self.alloc.free(buf1);
+			const buf2: []u8 = try self.alloc.alloc(u8, bufsiz);
+			defer self.alloc.free(buf2);
+
+			var eos = false;
+			while (!eos) {
+				utils.readStreamingAll(file1, self.io, buf1) catch |err| {
+					if (err != Io.File.ReadStreamingError.EndOfStream) return .{ .err = .{ err, .file1 } };
+					eos = true;
+				};
+				utils.readStreamingAll(file2, self.io, buf2) catch |err| {
+					if (err != Io.File.ReadStreamingError.EndOfStream) return .{ .err = .{ err, .file2 } };
+					eos = true;
+				};
+				if (!std.mem.eql(u8, buf1, buf2)) return .{ .different = kind };
+			}
+			return .{ .same = kind };
+
 		},
 		.sym_link => {
 			if (stat1.size != stat2.size) return .{ .different = kind };
@@ -118,28 +135,6 @@ anyerror!Result {
 	}
 }
 
-/// Compares file contents from file pointers using a buffer of buf_size.
-fn dataIsEqual(self: Cmp, file1: Io.File, file2: Io.File, buf_size: usize) !bool {
-	const buf1: []u8 = try self.alloc.alloc(u8, buf_size);
-	defer self.alloc.free(buf1);
-	const buf2: []u8 = try self.alloc.alloc(u8, buf_size);
-	defer self.alloc.free(buf2);
-
-	var eos = false;
-	while (!eos) {
-		utils.readStreamingAll(file1, self.io, buf1) catch |err| {
-			if (err != Io.File.ReadStreamingError.EndOfStream) return err;
-			eos = true;
-		};
-		utils.readStreamingAll(file2, self.io, buf2) catch |err| {
-			if (err != Io.File.ReadStreamingError.EndOfStream) return err;
-			eos = true;
-		};
-		if (!std.mem.eql(u8, buf1, buf2)) return false;
-	}
-	return true;
-}
-
 pub const TrunkIterator = struct {
 	pub const Dir = struct {
 		dir: Io.Dir,
@@ -162,7 +157,7 @@ pub const TrunkIterator = struct {
 	cmp: Cmp,
 	dirsList: std.ArrayList(Dirs),
 	current: *Dirs,
-	result: anyerror!Result = undefined,
+	result: Result = undefined,
 
 	/// Also run deinit() to free resources.
 	pub fn init(cmp: Cmp, trunk_path: []const u8, branch_path: []const u8) !TrunkIterator {
@@ -213,7 +208,7 @@ pub const TrunkIterator = struct {
 	}
 
 	pub fn next(self: *TrunkIterator) !?void {
-		if (self.result catch null) |res| {if (res == .incomparable and res.incomparable == .directory) {
+		if (self.result == .incomparable and self.result.incomparable == .directory) {
 			// add dir!
 			self.result = .unknown;
 			const trunk = try self.current.trunk.dir.openDir(self.cmp.io, self.current.trunk.name(), .{ .follow_symlinks = false, .iterate = true });
@@ -230,7 +225,7 @@ pub const TrunkIterator = struct {
 			self.current = try self.dirsList.addOne(self.cmp.alloc);
 			self.current.* = dirs;
 
-		}}
+		}
 		var dentry: Io.Dir.Entry = undefined;
 		while (true) {
 			// iterate current dir!
@@ -251,7 +246,7 @@ pub const TrunkIterator = struct {
 		@memcpy(self.current.trunk.name_buf[0..dentry.name.len], dentry.name);
 
 		// NOTE: handle permission denied?
-		self.result = self.cmp.compare(self.current.branch.dir, self.current.trunk.dir, dentry.name, dentry.name);
+		self.result = try self.cmp.compare(self.current.branch.dir, self.current.trunk.dir, dentry.name, dentry.name);
 	}
 
 	fn dirsRemove(self: *TrunkIterator) void {
