@@ -14,10 +14,10 @@ const Allocator = std.mem.Allocator;
 pub const FileError = Io.Dir.StatFileError || Io.Dir.AccessError || Io.File.ReadStreamingError;
 
 // todo:
-// add tests for >2 comparisons
 // optimize allocators for compare() and friends
-// figure out comptime to optimize for d_ino and d_type in Cmp.compare()
+// maybe optimize for d_ino and d_type in compare()
 // close and reopen files upon changing hiearchies for resource usage?
+// other notes i spread around in the code,,,
 
 /// Possible results for file-by-file comparison.
 pub const Result = union(ResultTag) {
@@ -389,7 +389,7 @@ pub fn TrunkIterator(comptime T: type) type {
 /// `func` needs the following signature: `fn (iter: *TrunkIterator, data: anytype) anyerror!void`.
 /// `data` parameter can be excluded.
 /// `data` is a pointer of any type, or void.
-pub fn iterateAll (alloc: Allocator, io: Io, trunk: []const u8, branch: []const u8, comptime func: anytype, data: anytype) anyerror!void {
+pub fn iterateAll (alloc: Allocator, io: Io, paths: anytype, comptime func: anytype, data: anytype) anyerror!void {
 	const dataType = @TypeOf(data);
 	const funcType = @TypeOf(func);
 	if (@typeInfo(funcType) != .@"fn") @compileError("func should be a function.");
@@ -402,8 +402,7 @@ pub fn iterateAll (alloc: Allocator, io: Io, trunk: []const u8, branch: []const 
 			@compileError("data must be void or pointer.");
 	if (funcType != Func) @compileError("func parameters or data is wrong.");
 
-	const arr = [_][]const u8{ trunk, branch };
-	var iter = try TrunkIterator(@TypeOf(arr)).init(alloc, io, arr);
+	var iter = try TrunkIterator(@TypeOf(paths)).init(alloc, io, paths);
 	defer iter.deinit();
 	while (true) {
 		try iter.next() orelse break;

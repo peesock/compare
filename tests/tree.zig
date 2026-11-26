@@ -15,8 +15,8 @@ const print = std.debug.print;
 
 const Cmp = @import("cmp");
 const TrunkIterator = Cmp.TrunkIterator;
-fn iterateAll (trunk: []const u8, branch: []const u8, comptime func: anytype, data: anytype) anyerror!void {
-	return Cmp.iterateAll(alloc, io, trunk, branch, func, data);
+fn iterateAll (paths: []const []const u8, comptime func: anytype, data: anytype) anyerror!void {
+	return Cmp.iterateAll(alloc, io, paths, func, data);
 }
 
 fn setup() !void {
@@ -79,10 +79,10 @@ fn makeSet(stuff: []const PathToResultTag) !Set {
 	return set;
 }
 
-fn iterateTest(dir1: []const u8, dir2: []const u8, results: []const PathToResultTag) !void {
+fn iterateTest(paths: []const []const u8, results: []const PathToResultTag) !void {
 	var set = try makeSet(results);
 	defer set.deinit();
-	try iterateAll(dir1, dir2, treeTest, &set);
+	try iterateAll(paths, treeTest, &set);
 	if (set.count() != 0) {
 		tst.failPrint("treeTest failure: {any} keys remain.\n", .{ set.count() });
 		try tst.expect(false);
@@ -99,7 +99,7 @@ test "simple" {
 		.{"dir/diff", .different},
 		.{"dir/noexist", .err},
 	};
-	try iterateTest("./simple-1", "./simple-2", &results);
+	try iterateTest(&.{"./simple-1", "./simple-2"}, &results);
 }
 
 test "hiearchy-1" {
@@ -109,22 +109,22 @@ test "hiearchy-1" {
 		.{"noexist", .err},
 		.{"hiearchy", .err},
 	};
-	try iterateTest("./hiearchy", "./hiearchy/hiearchy", &results);
+	try iterateTest(&.{"./hiearchy", "./hiearchy/hiearchy"}, &results);
 }
 test "hiearchy-2" {
 	const results = [_]PathToResultTag {
 		.{"same", .same},
 		.{"diff", .different},
 	};
-	try iterateTest("./hiearchy/hiearchy", "./hiearchy", &results);
+	try iterateTest(&.{"./hiearchy/hiearchy", "./hiearchy"}, &results);
 }
 
 test "non-dir" {
-	iterateAll("simple-1", "file", treeInfo, {}) catch |err| {
+	iterateAll(&.{"simple-1", "file"}, treeInfo, {}) catch |err| {
 		if (err == Io.Dir.OpenError.NotDir) return;
 		return err;
 	};
-	iterateAll("file", "simple-1", treeInfo, {}) catch |err| {
+	iterateAll(&.{"file", "simple-1"}, treeInfo, {}) catch |err| {
 		if (err == Io.Dir.OpenError.NotDir) return;
 		return err;
 	};
@@ -132,7 +132,7 @@ test "non-dir" {
 
 test "empty-1" {
 	const results = [_]PathToResultTag {};
-	try iterateTest("empty", "simple-1", &results);
+	try iterateTest(&.{"empty", "simple-1"}, &results);
 }
 test "empty-2" {
 	const results = [_]PathToResultTag {
@@ -141,7 +141,7 @@ test "empty-2" {
 		.{"noexist", .err},
 		.{"dir", .err},
 	};
-	try iterateTest("simple-1", "empty", &results);
+	try iterateTest(&.{"simple-1", "empty"}, &results);
 }
 
 test "depth-1" {
@@ -149,14 +149,14 @@ test "depth-1" {
 		.{"dir", .incomparable},
 		.{"dir/file", .err},
 	};
-	try iterateTest("depth-1", "depth-2", &results);
+	try iterateTest(&.{"depth-1", "depth-2"}, &results);
 }
 test "depth-2" {
 	const results = [_]PathToResultTag {
 		.{"dir", .incomparable},
 		.{"dir/dir", .err},
 	};
-	try iterateTest("depth-2", "depth-1", &results);
+	try iterateTest(&.{"depth-2", "depth-1"}, &results);
 }
 
 test "tests:afterAll" {
