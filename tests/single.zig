@@ -12,17 +12,7 @@ var arena = std.heap.ArenaAllocator.init(gpa);
 const print = std.debug.print;
 
 fn compareSingle(name1: []const u8, name2: []const u8) !Cmp.Result {
-	const cwd = Io.Dir.cwd();
-	return try Cmp.compare(gpa, io, [_]Cmp.FullInput {
-		.{
-			.dir = cwd,
-			.name = name1
-		},
-		.{
-			.dir = cwd,
-			.name = name2
-		}
-	});
+	return try Cmp.compare(gpa, io, .{ .dir = Io.Dir.cwd(), .names = [_][]const u8 { name1, name2 } });
 }
 
 fn compareSingleTag(name1: []const u8, name2: []const u8) !Cmp.ResultTag {

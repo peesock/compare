@@ -15,11 +15,9 @@ pub const FileError = Io.Dir.StatFileError || Io.Dir.AccessError || Io.File.Read
 
 // todo:
 // add tests for >2 comparisons
-// SingleName and SingleDir instead of ShortInput
 // optimize allocators for compare() and friends
 // figure out comptime to optimize for d_ino and d_type in Cmp.compare()
 // close and reopen files upon changing hiearchies for resource usage?
-//
 
 /// Possible results for file-by-file comparison.
 pub const Result = union(ResultTag) {
@@ -49,60 +47,62 @@ pub const ResultTag = enum {
 	err,
 };
 
-pub const FullInput = struct {
-	dir: Io.Dir,
-	name: []const u8,
-};
-
-fn hasField (comptime t: type, comptime field: []const u8) bool {
-	return if (std.meta.fieldIndex(t, field)) |_| true else false;
-}
-
-fn isArray(comptime info: std.lang.Type) bool {
-	if (info == .array or
-	   (info.pointer.size == .one and @typeInfo(info.pointer.child) == .array))
-	   return true;
-	if (info == .pointer and info.pointer.size == .slice) return false;
-	@compileError("Must be array or slice.");
-}
-
 /// Compare number of files given slice of parent directories and slice of filenames.
 /// Asserts that input.len >= 2.
-/// Takes slices or array of `FullInput`, or `ShortInput`, which = struct {
+/// `input` takes the following forms:
+/// - [] or [_] of struct {
 ///     name: []const u8,
-///     dirs: []Io.Dir, // or [_]Io.Dir
+///     dir: Io.Dir
+/// },
+/// - struct {
+///     name: []const u8,
+///     dirs: []Io.Dir or [_]Io.Dir
+/// },
+/// - struct {
+///     dir: Io.Dir,
+///     names: [][]const u8 or [_][]const u8
 /// }.
 pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
-	comptime var Short = false;
-	comptime {
-		const Type = @TypeOf(input);
-		const Info = @typeInfo(Type);
-		var FinalInfo: std.lang.Type = Info;
-		if (Info == .@"struct" and
-		   hasField(Type, "name") and
-		   @TypeOf(input.name) == []const u8 and
-		   hasField(Type, "dirs"))
-		{
-			FinalInfo = @typeInfo(@TypeOf(input.dirs));
-			Short = true;
-			if (std.meta.Elem(@TypeOf(input.dirs)) != Io.Dir) @compileError("Wrong type.");
+	const in_type: enum { full, name, dir } = comptime blk: {
+		var Type = @TypeOf(input);
+		if (@typeInfo(Type) == .@"struct") {
+			if (utils.hasField(Type, "name")      and
+			    @TypeOf(input.name) == []const u8 and
+			    utils.hasField(Type, "dirs")      and
+			    std.meta.Elem(@TypeOf(input.dirs)) == Io.Dir) break :blk .name
+			else
+			if (utils.hasField(Type, "dir")   and
+			    @TypeOf(input.dir) == Io.Dir  and
+			    utils.hasField(Type, "names") and
+			    std.meta.Elem(@TypeOf(input.names)) == []const u8) break :blk .dir;
 		}
-		else if (std.meta.Elem(Type) != FullInput) @compileError("Wrong type.");
-	}
+		else {
+			Type = std.meta.Elem(Type);
+			if (utils.hasField(Type, "name")      and
+			    @TypeOf(input.name) == []const u8 and
+			    utils.hasField(Type, "dir")       and
+			    @TypeOf(input.dir) == Io.Dir) break :blk .full;
+		}
+		@compileError("Wrong type.");
+	};
 	
-	const len = if (Short) input.dirs.len else input.len;
+	const list = switch (in_type) {
+		.full => input,
+		.dir => input.names,
+		.name => input.dirs
+	};
+	const len = list.len;
 	std.debug.assert(len >= 2);
 
+	// note: benchmark this for allocation with arrays.
 	const stats: []linux.Statx = try alloc.alloc(linux.Statx, len);
 	defer alloc.free(stats);
-	if (Short) {
-		for (input.dirs, 0..) |dir, i| {
-			stats[i] = utils.statx(dir, input.name) catch |err| return .{ .err = .{ err, i } };
-		}
-	} else {
-		for (input, 0..) |item, i| {
-			stats[i] = utils.statx(item.dir, item.name) catch |err| return .{ .err = .{ err, i } };
-		}
+	for (list, 0..) |item, i| {
+		stats[i] = switch (in_type) {
+			.full => utils.statx(item.dir, item.name),
+			.dir => utils.statx(input.dir, item),
+			.name => utils.statx(item, input.name),
+		} catch |err| return .{ .err = .{ err, i } };
 	}
 	const kinds: []Kind = try alloc.alloc(Kind, len);
 	defer alloc.free(kinds);
@@ -123,9 +123,23 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 	}
 	if (link) return .{ .link = kind };
 
-	// note: try using comptime optionals?
-	const dir0 = if (Short) input.dirs[0] else input[0].dir;
-	const name0 = if (Short) input.name else input[0].name;
+	const Local = struct {
+		fn getDir(index: usize, in: anytype) Io.Dir {
+			return switch (in_type) {
+				.full => in[index].dir,
+				.dir => in.dir,
+				.name => in.dirs[index],
+			};
+		}
+		fn getName(index: usize, in: anytype) []const u8 {
+			return switch (in_type) {
+				.full => in[index].name,
+				.dir => in.names[index],
+				.name => in.name,
+			};
+		}
+	};
+
 	switch (kind) {
 
 		.file => {
@@ -150,14 +164,14 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 			const buf: []u8 = try alloc.alloc(u8, bufsiz);
 			defer alloc.free(buf);
 
-			const file0 = dir0.openFile(io, name0, .{}) catch |err| return .{ .err = .{ err, 0 } };
+			const file0 = Local.getDir(0, input).openFile(io, Local.getName(0, input), .{}) catch |err| return .{ .err = .{ err, 0 } };
 			defer file0.close(io);
 			i = 1;
 			var file: Io.File = undefined;
 			var eos = false;
 			while (i < len) : (i += 1) {
-				const dir = if (Short) input.dirs[i] else input[i].dir;
-				const name = if (Short) input.name else input[i].name;
+				const dir = Local.getDir(i, input);
+				const name = Local.getName(i, input);
 				file = dir.openFile(io, name, .{}) catch |err| return .{ .err = .{ err, i } };
 				defer file.close(io);
 				eos = false;
@@ -190,10 +204,9 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 			defer alloc.free(buf);
 
 			i = 1;
-			_ = try dir0.readLink(io, name0, buf0);
+			_ = try Local.getDir(0, input).readLink(io, Local.getName(0, input), buf0);
 			while (i < len) : (i += 1) {
-				if (Short) _ = try input.dirs[0].readLink(io, input.name, buf)
-				else _ = try input[i].dir.readLink(io, input[i].name, buf);
+				_ = try Local.getDir(i, input).readLink(io, Local.getName(i, input), buf);
 				if (!std.mem.eql(u8, buf0, buf)) return .{ .different = kind };
 			}
 			return .{ .same = kind };
@@ -223,7 +236,7 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 /// I think zig is not smart enough to let me use runtime anytype here.
 pub fn TrunkIterator(comptime T: type) type {
 	const T_info = @typeInfo(T);
-	const is_array = isArray(T_info);
+	const is_array = utils.isArray(T_info);
 	if (std.meta.Elem(T) != []const u8) @compileError("Must be array or slice of []const u8.");
 
 	return struct {
