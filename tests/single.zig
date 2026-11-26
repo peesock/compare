@@ -88,18 +88,18 @@ fn setup() !void {
 
 	const mode: linux.mode_t = 0o666;
 
-	if (std.os.linux.mknodat(work.handle, "fifo-1", linux.S.IFIFO | mode, 0) < 0){
+	if (linux.mknodat(work.handle, "fifo-1", linux.S.IFIFO | mode, 0) < 0){
 		return Io.Dir.OpenError.Unexpected;
 	}
-	if (std.os.linux.mknodat(work.handle, "fifo-2", linux.S.IFIFO | mode, 0) < 0){
+	if (linux.mknodat(work.handle, "fifo-2", linux.S.IFIFO | mode, 0) < 0){
 		return Io.Dir.OpenError.Unexpected;
 	}
 	try work.hardLink("fifo-1", work, "link-fifo-1", io, .{});
 
-	if (std.os.linux.mknodat(work.handle, "char-1", linux.S.IFCHR | mode, 0) < 0){
+	if (linux.mknodat(work.handle, "char-1", linux.S.IFCHR | mode, 0) < 0){
 		return Io.Dir.OpenError.Unexpected;
 	}
-	if (std.os.linux.mknodat(work.handle, "char-2", linux.S.IFCHR | mode, 0) < 0){
+	if (linux.mknodat(work.handle, "char-2", linux.S.IFCHR | mode, 0) < 0){
 		return Io.Dir.OpenError.Unexpected;
 	}
 	try work.hardLink("char-1", work, "link-char-1", io, .{});

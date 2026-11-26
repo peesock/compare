@@ -3,29 +3,26 @@ const Io = std.Io;
 const log = std.log;
 const print = std.debug.print;
 
-const cmp = @import("cmp");
+const Cmp = @import("cmp");
 
 // feature list:
 // compare files and show result, with or without names
 // compare trees and show result, with 1 name per result
 // filter files based on result
 pub fn main(init: std.process.Init) !void {
-	// Prints to stderr, unbuffered, ignoring potential errors.
-	print("All your {s} are belong to us.\n", .{"codebase"});
-
-	// This is appropriate for anything that lives as long as the process.
 	const arena: std.mem.Allocator = init.arena.allocator();
-	// const gpa: std.mem.Allocator = std.heap.SafeAllocator;
-
-	// Accessing command line arguments:
-	const args = try init.minimal.args.toSlice(arena);
-	for (args) |arg| {
-		log.info("arg: {s}", .{arg});
-	}
-
-	// In order to do I/O operations need an `Io` instance.
 	const io = init.io;
+	const args = try init.minimal.args.toSlice(arena);
 
-	const out = cmp.compare_single(init.arena, io, "./test1", "./test2");
+	const cmp: Cmp = .{ .alloc = arena, .io = io };
+	const cwd = Io.Dir.cwd();
+	const out = try cmp.compare(cwd, cwd, args[1], args[2]);
 	print("{any}\n", .{out});
+	if (out == .incomparable and out.incomparable == .directory) {
+		var iter = try Cmp.TrunkIterator.init(cmp, args[1], args[2]);
+		defer iter.deinit();
+		while (try iter.next()) |_| {
+			print("{any}\n", .{iter.result});
+		}
+	}
 }

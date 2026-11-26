@@ -16,7 +16,7 @@ const print = std.debug.print;
 const Cmp = @import("cmp");
 const TrunkIterator = Cmp.TrunkIterator;
 fn iterateAll (trunk: []const u8, branch: []const u8, comptime func: anytype, data: anytype) anyerror!void {
-	return Cmp.TrunkIterator.iterateAll(alloc, io, trunk, branch, func, data);
+	return Cmp.iterateAll(alloc, io, trunk, branch, func, data);
 }
 
 fn setup() !void {
@@ -43,13 +43,13 @@ test "tests:beforeAll" {
 	try Io.sleep(io, .fromMilliseconds(300), .awake);
 }
 
-fn treeInfo(iter: *TrunkIterator) anyerror!void {
+fn treeInfo(iter: anytype) anyerror!void {
 	const path = try iter.fullName(alloc);
 	print("{s}: {any}\n", .{ path, @as(Cmp.ResultTag, iter.result) });
 	alloc.free(path);
 }
 
-fn treeTest(iter: *TrunkIterator, map: *Set) anyerror!void {
+fn treeTest(iter: anytype, map: *Set) anyerror!void {
 	try treeInfo(iter);
 	const path = try iter.fullName(alloc);
 	defer alloc.free(path);
