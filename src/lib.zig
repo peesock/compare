@@ -14,9 +14,12 @@ const Allocator = std.mem.Allocator;
 pub const FileError = Io.Dir.StatFileError || Io.Dir.AccessError || Io.File.ReadStreamingError;
 
 // todo:
+// add .directory back
 // optimize allocators for compare() and friends
 // maybe optimize for d_ino and d_type in compare()
 // close and reopen files upon changing hiearchies for resource usage?
+// make compatible with other unix-likes
+// docs
 // other notes i spread around in the code,,,
 
 /// Possible results for file-by-file comparison.
