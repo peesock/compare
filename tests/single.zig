@@ -11,8 +11,22 @@ const gpa: std.mem.Allocator = tst.allocator;
 var arena = std.heap.ArenaAllocator.init(gpa);
 const print = std.debug.print;
 
-fn compareSingle(name1: []const u8, name2: []const u8) !Cmp.ResultTag {
-	return try Cmp.compareSingle(gpa, io, name1, name2);
+fn compareSingle(name1: []const u8, name2: []const u8) !Cmp.Result {
+	const cwd = Io.Dir.cwd();
+	return try Cmp.compare(gpa, io, [_]Cmp.FullInput {
+		.{
+			.dir = cwd,
+			.name = name1
+		},
+		.{
+			.dir = cwd,
+			.name = name2
+		}
+	});
+}
+
+fn compareSingleTag(name1: []const u8, name2: []const u8) !Cmp.ResultTag {
+	return try compareSingle(name1, name2);
 }
 
 fn setup() !void {
@@ -108,67 +122,67 @@ fn setup() !void {
 test "tests:beforeAll" { try setup(); }
 
 test "regular same" {
-	try expectEqual(.same, try compareSingle("same-small-1", "same-small-2"));
-	try expectEqual(.same, try compareSingle("same-big-1", "same-big-2"));
-	try expectEqual(.same, try compareSingle("empty-1", "empty-2"));
+	try expectEqual(.same, try compareSingleTag("same-small-1", "same-small-2"));
+	try expectEqual(.same, try compareSingleTag("same-big-1", "same-big-2"));
+	try expectEqual(.same, try compareSingleTag("empty-1", "empty-2"));
 }
 
 test "regular different" {
-	try expectEqual(.different, try compareSingle("same-small-1", "diff-small"));
-	try expectEqual(.different, try compareSingle("same-big-1", "diff-big"));
-	try expectEqual(.different, try compareSingle("same-small-1", "same-big-1"));
-	try expectEqual(.different, try compareSingle("same-big-1", "empty-1"));
+	try expectEqual(.different, try compareSingleTag("same-small-1", "diff-small"));
+	try expectEqual(.different, try compareSingleTag("same-big-1", "diff-big"));
+	try expectEqual(.different, try compareSingleTag("same-small-1", "same-big-1"));
+	try expectEqual(.different, try compareSingleTag("same-big-1", "empty-1"));
 }
 
 test "regular hardlink" {
-	try expectEqual(.link, try compareSingle("link-same-big-1", "same-big-1"));
-	try expectEqual(.same, try compareSingle("link-same-big-1", "same-big-2"));
-	try expectEqual(.link, try compareSingle("link-empty-1", "empty-1"));
-	try expectEqual(.same, try compareSingle("link-empty-1", "empty-2"));
+	try expectEqual(.link, try compareSingleTag("link-same-big-1", "same-big-1"));
+	try expectEqual(.same, try compareSingleTag("link-same-big-1", "same-big-2"));
+	try expectEqual(.link, try compareSingleTag("link-empty-1", "empty-1"));
+	try expectEqual(.same, try compareSingleTag("link-empty-1", "empty-2"));
 }
 
 test "symlink nofollow" {
-	try expectEqual(.same, try compareSingle("symlink--textA-1", "symlink--textA-2"));
-	try expectEqual(.different, try compareSingle("symlink--textA-1", "symlink--textB"));
-	try expectEqual(.different, try compareSingle("symlink--textA-1", "symlink--text"));
+	try expectEqual(.same, try compareSingleTag("symlink--textA-1", "symlink--textA-2"));
+	try expectEqual(.different, try compareSingleTag("symlink--textA-1", "symlink--textB"));
+	try expectEqual(.different, try compareSingleTag("symlink--textA-1", "symlink--text"));
 }
 
 test "symlink hardlink" {
-	try expectEqual(.link, try compareSingle("link-symlink--text", "symlink--text"));
+	try expectEqual(.link, try compareSingleTag("link-symlink--text", "symlink--text"));
 }
 
 test "directory" {
-	try expectEqual(.incomparable, try compareSingle("dir-1", "dir-2"));
+	try expectEqual(.incomparable, try compareSingleTag("dir-1", "dir-2"));
 }
 
 test "fifo" {
-	try expectEqual(.incomparable, try compareSingle("fifo-1", "fifo-2"));
+	try expectEqual(.incomparable, try compareSingleTag("fifo-1", "fifo-2"));
 }
 
 test "fifo hardlink" {
-	try expectEqual(.link, try compareSingle("link-fifo-1", "fifo-1"));
+	try expectEqual(.link, try compareSingleTag("link-fifo-1", "fifo-1"));
 }
 
 test "char" {
-	try expectEqual(.same, try compareSingle("char-1", "char-2"));
-	try expectEqual(.different, try compareSingle("char-1", "/dev/urandom"));
+	try expectEqual(.same, try compareSingleTag("char-1", "char-2"));
+	try expectEqual(.different, try compareSingleTag("char-1", "/dev/urandom"));
 }
 
 test "char hardlink" {
-	try expectEqual(.link, try compareSingle("link-char-1", "char-1"));
+	try expectEqual(.link, try compareSingleTag("link-char-1", "char-1"));
 }
 
 test "non-existent" {
-	const out1 = try Cmp.compareSingle(gpa, io, "same-big-1", "file_of_lies");
+	const out1 = try compareSingle("same-big-1", "file_of_lies");
 	try expectEqual(Cmp.Result{ .err = .{ error.FileNotFound, 1 }}, out1);
-	const out2 = try Cmp.compareSingle(gpa, io, "file_of_lies", "same-big-1");
+	const out2 = try compareSingle("file_of_lies", "same-big-1");
 	try expectEqual(Cmp.Result{ .err = .{ error.FileNotFound, 0 }}, out2);
 }
 
 test "different filetypes" {
-	try expectEqual(.diffkind, try compareSingle("same-big-1", "symlink--textA-1"));
-	try expectEqual(.diffkind, try compareSingle("same-big-1", "fifo-1"));
-	try expectEqual(.diffkind, try compareSingle("same-big-1", "char-1"));
-	try expectEqual(.diffkind, try compareSingle("same-big-1", "dir-1"));
-	try expectEqual(.diffkind, try compareSingle("fifo-1", "char-1"));
+	try expectEqual(.diffkind, try compareSingleTag("same-big-1", "symlink--textA-1"));
+	try expectEqual(.diffkind, try compareSingleTag("same-big-1", "fifo-1"));
+	try expectEqual(.diffkind, try compareSingleTag("same-big-1", "char-1"));
+	try expectEqual(.diffkind, try compareSingleTag("same-big-1", "dir-1"));
+	try expectEqual(.diffkind, try compareSingleTag("fifo-1", "char-1"));
 }

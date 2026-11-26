@@ -9,14 +9,13 @@ const print = std.debug.print;
 
 const Kind = Io.File.Kind;
 const statxKind = Io.Threaded.statxKind;
-
-const Cmp = @This();
+const Allocator = std.mem.Allocator;
 
 pub const FileError = Io.Dir.StatFileError || Io.Dir.AccessError || Io.File.ReadStreamingError;
 
 // todo:
 // add tests for >2 comparisons
-// get rid of cmp object, pass allocator and io everywhere
+// SingleName and SingleDir instead of ShortInput
 // optimize allocators for compare() and friends
 // figure out comptime to optimize for d_ino and d_type in Cmp.compare()
 // close and reopen files upon changing hiearchies for resource usage?
@@ -55,17 +54,6 @@ pub const FullInput = struct {
 	name: []const u8,
 };
 
-io: Io,
-alloc: std.mem.Allocator,
-
-/// Quickly compare 2 files.
-pub fn compareSingle(alloc: std.mem.Allocator, io: Io, name1: []const u8, name2: []const u8) !Result {
-	const cwd = Io.Dir.cwd();
-	const cmp: Cmp = .{ .alloc = alloc, .io = io };
-	const args = [_]FullInput { .{ .dir = cwd, .name = name1 }, .{ .dir = cwd, .name = name2 } };
-	return cmp.compare(args);
-}
-
 fn hasField (comptime t: type, comptime field: []const u8) bool {
 	return if (std.meta.fieldIndex(t, field)) |_| true else false;
 }
@@ -84,7 +72,7 @@ fn isArray(comptime info: std.lang.Type) bool {
 ///     name: []const u8,
 ///     dirs: []Io.Dir, // or [_]Io.Dir
 /// }.
-pub fn compare(self: @This(), input: anytype) !Result {
+pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 	comptime var Short = false;
 	comptime {
 		const Type = @TypeOf(input);
@@ -105,8 +93,8 @@ pub fn compare(self: @This(), input: anytype) !Result {
 	const len = if (Short) input.dirs.len else input.len;
 	std.debug.assert(len >= 2);
 
-	const stats: []linux.Statx = try self.alloc.alloc(linux.Statx, len);
-	defer self.alloc.free(stats);
+	const stats: []linux.Statx = try alloc.alloc(linux.Statx, len);
+	defer alloc.free(stats);
 	if (Short) {
 		for (input.dirs, 0..) |dir, i| {
 			stats[i] = utils.statx(dir, input.name) catch |err| return .{ .err = .{ err, i } };
@@ -116,8 +104,8 @@ pub fn compare(self: @This(), input: anytype) !Result {
 			stats[i] = utils.statx(item.dir, item.name) catch |err| return .{ .err = .{ err, i } };
 		}
 	}
-	const kinds: []Kind = try self.alloc.alloc(Kind, len);
-	defer self.alloc.free(kinds);
+	const kinds: []Kind = try alloc.alloc(Kind, len);
+	defer alloc.free(kinds);
 	for (stats, 0..) |stat, i| {
 		kinds[i] = statxKind(stat.mode);
 	}
@@ -157,28 +145,28 @@ pub fn compare(self: @This(), input: anytype) !Result {
 			} else size;
 
 			// note: try using 1 allocation and 2 slices
-			const buf0: []u8 = try self.alloc.alloc(u8, bufsiz);
-			defer self.alloc.free(buf0);
-			const buf: []u8 = try self.alloc.alloc(u8, bufsiz);
-			defer self.alloc.free(buf);
+			const buf0: []u8 = try alloc.alloc(u8, bufsiz);
+			defer alloc.free(buf0);
+			const buf: []u8 = try alloc.alloc(u8, bufsiz);
+			defer alloc.free(buf);
 
-			const file0 = dir0.openFile(self.io, name0, .{}) catch |err| return .{ .err = .{ err, 0 } };
-			defer file0.close(self.io);
+			const file0 = dir0.openFile(io, name0, .{}) catch |err| return .{ .err = .{ err, 0 } };
+			defer file0.close(io);
 			i = 1;
 			var file: Io.File = undefined;
 			var eos = false;
 			while (i < len) : (i += 1) {
 				const dir = if (Short) input.dirs[i] else input[i].dir;
 				const name = if (Short) input.name else input[i].name;
-				file = dir.openFile(self.io, name, .{}) catch |err| return .{ .err = .{ err, i } };
-				defer file.close(self.io);
+				file = dir.openFile(io, name, .{}) catch |err| return .{ .err = .{ err, i } };
+				defer file.close(io);
 				eos = false;
 				while (!eos) {
-					utils.readStreamingAll(file0, self.io, buf0) catch |err| {
+					utils.readStreamingAll(file0, io, buf0) catch |err| {
 						if (err != Io.File.ReadStreamingError.EndOfStream) return .{ .err = .{ err, 0 } };
 						eos = true;
 					};
-					utils.readStreamingAll(file, self.io, buf) catch |err| {
+					utils.readStreamingAll(file, io, buf) catch |err| {
 						if (err != Io.File.ReadStreamingError.EndOfStream) return .{ .err = .{ err, i } };
 						eos = true;
 					};
@@ -196,16 +184,16 @@ pub fn compare(self: @This(), input: anytype) !Result {
 				if (size != stats[i].size) return .{ .different = kind };
 			}
 			if (size == 0) return .{ .incomparable = .unknown }; // linux "magic" symlink
-			const buf0 = try self.alloc.alloc(u8, size);
-			defer self.alloc.free(buf0);
-			const buf = try self.alloc.alloc(u8, size);
-			defer self.alloc.free(buf);
+			const buf0 = try alloc.alloc(u8, size);
+			defer alloc.free(buf0);
+			const buf = try alloc.alloc(u8, size);
+			defer alloc.free(buf);
 
 			i = 1;
-			_ = try dir0.readLink(self.io, name0, buf0);
+			_ = try dir0.readLink(io, name0, buf0);
 			while (i < len) : (i += 1) {
-				if (Short) _ = try input.dirs[0].readLink(self.io, input.name, buf)
-				else _ = try input[i].dir.readLink(self.io, input[i].name, buf);
+				if (Short) _ = try input.dirs[0].readLink(io, input.name, buf)
+				else _ = try input[i].dir.readLink(io, input[i].name, buf);
 				if (!std.mem.eql(u8, buf0, buf)) return .{ .different = kind };
 			}
 			return .{ .same = kind };
@@ -239,8 +227,8 @@ pub fn TrunkIterator(comptime T: type) type {
 	if (std.meta.Elem(T) != []const u8) @compileError("Must be array or slice of []const u8.");
 
 	return struct {
-		// cmp object used.
-		cmp: Cmp,
+		alloc: Allocator,
+		io: Io,
 		/// stack representing directory tree. first item is used for iteration.
 		levels: std.ArrayList(Level),
 		/// pointer to levels.last().
@@ -263,12 +251,13 @@ pub fn TrunkIterator(comptime T: type) type {
 		};
 
 		/// Run deinit() when done.
-		pub fn init(cmp: Cmp, paths: T) !Self {
-			const dirs = try createDirs(cmp, paths);
-			var levels = try std.ArrayList(Level).initCapacity(cmp.alloc, 1);
+		pub fn init(alloc: Allocator, io: Io, paths: T) !Self {
+			const dirs = try createDirs(alloc, io, paths);
+			var levels = try std.ArrayList(Level).initCapacity(alloc, 1);
 			levels.appendAssumeCapacity(dirs);
 			return Self {
-				.cmp = cmp,
+				.alloc = alloc,
+				.io = io,
 				.levels = levels,
 				.current = &levels.items[0],
 			};
@@ -278,28 +267,28 @@ pub fn TrunkIterator(comptime T: type) type {
 		pub fn deinit(self: *Self) void {
 			for (self.levels.items) |dirs| {
 				for (dirs.branches) |dir| {
-					dir.close(self.cmp.io);
+					dir.close(self.io);
 				}
-				if (!is_array) self.cmp.alloc.free(dirs.branches);
+				if (!is_array) self.alloc.free(dirs.branches);
 			}
-			self.levels.deinit(self.cmp.alloc);
+			self.levels.deinit(self.alloc);
 		}
 
-		fn createDirs(cmp: Cmp, input: anytype) !Level {
+		fn createDirs(alloc: Allocator, io: Io, input: anytype) !Level {
 			var branches: Branches = undefined;
 			var i: usize = 1;
 			if (@TypeOf(input) == *Level) {
 				const dir = @as(*Level, input);
 				const trunk_name = dir.name();
-				if (!is_array) branches = try cmp.alloc.alloc(Io.Dir, dir.branches.len);
-				// errdefer if (!is_array) cmp.alloc.free(branches);
-				const trunk = try dir.branches[0].openDir(cmp.io, trunk_name, .{
+				if (!is_array) branches = try alloc.alloc(Io.Dir, dir.branches.len);
+				errdefer if (!is_array) alloc.free(branches);
+				const trunk = try dir.branches[0].openDir(io, trunk_name, .{
 					.follow_symlinks = false,
 					.iterate = true
 				});
 				branches[0] = trunk;
 				while (i < dir.branches.len) : (i += 1) {
-					branches[i] = try dir.branches[i].openDir(cmp.io, trunk_name, .{
+					branches[i] = try dir.branches[i].openDir(io, trunk_name, .{
 						.follow_symlinks = false
 					});
 				}
@@ -307,15 +296,15 @@ pub fn TrunkIterator(comptime T: type) type {
 			else if (std.meta.Elem(@TypeOf(input)) == []const u8) {
 				const cwd = Io.Dir.cwd();
 				// todo: option to make trunk the dir with smallest st_size.
-				if (!is_array) branches = try cmp.alloc.alloc(Io.Dir, input.len);
-				errdefer if (!is_array) cmp.alloc.free(branches);
-				const trunk = try cwd.openDir(cmp.io, input[0], .{
+				if (!is_array) branches = try alloc.alloc(Io.Dir, input.len);
+				errdefer if (!is_array) alloc.free(branches);
+				const trunk = try cwd.openDir(io, input[0], .{
 					.follow_symlinks = false,
 					.iterate = true
 				});
 				branches[0] = trunk;
 				while (i < input.len) : (i += 1) {
-					branches[i] = try cwd.openDir(cmp.io, input[i], .{
+					branches[i] = try cwd.openDir(io, input[i], .{
 						.follow_symlinks = false
 					});
 				}
@@ -334,7 +323,7 @@ pub fn TrunkIterator(comptime T: type) type {
 		}
 
 		// Allocates current full path name. Must be freed by caller.
-		pub fn fullName(self: Self, alloc: std.mem.Allocator) ![]const u8 {
+		pub fn fullName(self: Self, alloc: Allocator) ![]const u8 {
 			var list = try std.ArrayList([]const u8).initCapacity(alloc, self.levels.items.len);
 			defer list.deinit(alloc);
 			for (self.levels.items) |*dir| {
@@ -346,8 +335,8 @@ pub fn TrunkIterator(comptime T: type) type {
 		pub fn next(self: *Self) !?void {
 			if (self.result == .incomparable and self.result.incomparable == .directory) {
 				errdefer self.result = .unknown;
-				const dir = try createDirs(self.cmp, self.current);
-				self.current = try self.levels.addOne(self.cmp.alloc);
+				const dir = try createDirs(self.alloc, self.io, self.current);
+				self.current = try self.levels.addOne(self.alloc);
 				self.current.* = dir;
 			}
 
@@ -355,7 +344,7 @@ pub fn TrunkIterator(comptime T: type) type {
 			while (true) {
 				// iterate current dir!
 				self.current = self.levels.lastPtr() orelse return null;
-				dentry = self.current.iter.next(self.cmp.io) catch |err| {
+				dentry = self.current.iter.next(self.io) catch |err| {
 					// strange error, but keep going anyway...
 					self.dirsRemove();
 					return err;
@@ -372,12 +361,12 @@ pub fn TrunkIterator(comptime T: type) type {
 				.name = self.name(),
 				.dirs = self.current.branches,
 			};
-			self.result = try self.cmp.compare(out);
+			self.result = try compare(self.alloc, self.io, out);
 		}
 
 		fn dirsRemove(self: *Self) void {
-			for (self.current.branches) |dir| dir.close(self.cmp.io);
-			if (!is_array) self.cmp.alloc.free(self.current.branches);
+			for (self.current.branches) |dir| dir.close(self.io);
+			if (!is_array) self.alloc.free(self.current.branches);
 			_ = self.levels.pop().?;
 		}
 	};
@@ -387,7 +376,7 @@ pub fn TrunkIterator(comptime T: type) type {
 /// `func` needs the following signature: `fn (iter: *TrunkIterator, data: anytype) anyerror!void`.
 /// `data` parameter can be excluded.
 /// `data` is a pointer of any type, or void.
-pub fn iterateAll (alloc: std.mem.Allocator, io: Io, trunk: []const u8, branch: []const u8, comptime func: anytype, data: anytype) anyerror!void {
+pub fn iterateAll (alloc: Allocator, io: Io, trunk: []const u8, branch: []const u8, comptime func: anytype, data: anytype) anyerror!void {
 	const dataType = @TypeOf(data);
 	const funcType = @TypeOf(func);
 	if (@typeInfo(funcType) != .@"fn") @compileError("func should be a function.");
@@ -401,7 +390,7 @@ pub fn iterateAll (alloc: std.mem.Allocator, io: Io, trunk: []const u8, branch: 
 	if (funcType != Func) @compileError("func parameters or data is wrong.");
 
 	const arr = [_][]const u8{ trunk, branch };
-	var iter = try TrunkIterator(@TypeOf(arr)).init(.{.alloc = alloc, .io = io}, arr);
+	var iter = try TrunkIterator(@TypeOf(arr)).init(alloc, io, arr);
 	defer iter.deinit();
 	while (true) {
 		try iter.next() orelse break;
