@@ -159,6 +159,27 @@ test "depth-2" {
 	try iterateTest(&.{"depth-2", "depth-1"}, &results);
 }
 
+test "triples" {
+	const results1 = [_]PathToResultTag {
+		.{"same", .same},
+		.{"diff", .different},
+		.{"noexist", .err},
+		.{"dir", .incomparable},
+		.{"dir/same", .same},
+		.{"dir/diff", .different},
+		.{"dir/noexist", .err},
+	};
+	try iterateTest(&.{"./simple-1", "./simple-2", "./simple-3"}, &results1);
+	const results2 = [_]PathToResultTag {
+		.{"same", .same},
+		.{"diff", .different},
+		.{"dir", .incomparable},
+		.{"dir/same", .same},
+		.{"dir/diff", .different},
+	};
+	try iterateTest(&.{"./simple-3", "./simple-1", "./simple-2"}, &results2);
+}
+
 test "tests:afterAll" {
 	_ = alloc_wrapper.deinit();
 }
