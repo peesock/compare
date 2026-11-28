@@ -15,8 +15,31 @@ const print = std.debug.print;
 
 const Cmp = @import("cmp");
 const TrunkIterator = Cmp.TrunkIterator;
-fn iterateAll (paths: []const []const u8, comptime func: anytype, data: anytype) anyerror!void {
-	return Cmp.iterateAll(alloc, io, paths, func, data);
+
+const default_opts = Cmp.TrunkOpts {
+	.use_names = true
+};
+/// Create TrunkIterator and iterate through it with `func` and `data` all at once.
+pub fn iterateAll (paths: anytype, comptime opts: Cmp.TrunkOpts, comptime func: anytype, data: anytype) anyerror!void {
+	const funcType = @TypeOf(func);
+	if (@typeInfo(funcType) != .@"fn") @compileError("func should be a function.");
+
+	const Func = if (@TypeOf(data) == void)
+		fn (iter: anytype, item: anytype) anyerror!void else
+		fn (iter: anytype, item: anytype, data: anytype) anyerror!void;
+
+	if (funcType != Func) @compileError("func parameters are wrong.");
+
+	var iter = try TrunkIterator(@TypeOf(paths), opts).init(alloc, io, paths);
+	defer iter.deinit();
+	while (true) {
+		const out = try iter.next() orelse break;
+		if (@TypeOf(data) == void)
+			try func(iter, out)
+		else {
+			try func(iter, out, data);
+		}
+	}
 }
 
 fn setup() !void {
@@ -43,21 +66,21 @@ test "tests:beforeAll" {
 	try Io.sleep(io, .fromMilliseconds(300), .awake);
 }
 
-fn treeInfo(iter: anytype) anyerror!void {
+fn treeInfo(iter: anytype, item: anytype) anyerror!void {
 	const path = try iter.fullName(alloc);
-	print("{s}: {any}\n", .{ path, @as(Cmp.ResultTag, iter.result) });
+	print("{s}: {any}\n", .{ path, @as(Cmp.ResultTag, item.result) });
 	alloc.free(path);
 }
 
-fn treeTest(iter: anytype, map: *Set) anyerror!void {
-	try treeInfo(iter);
+fn treeTest(iter: anytype, out: anytype, set: anytype) anyerror!void {
+	try treeInfo(iter, out);
 	const path = try iter.fullName(alloc);
 	defer alloc.free(path);
 	var buf: [256]u8 = undefined;
-	const key = try std.mem.print(&buf, "{s}: {any}", .{path, @as(Cmp.ResultTag, iter.result)});
-	if (map.getEntry(key)) |entry| {
+	const key = try std.mem.print(&buf, "{s}: {any}", .{path, @as(Cmp.ResultTag, out.result)});
+	if (set.getEntry(key)) |entry| {
 		alloc.free(entry.key_ptr.*);
-		_ = map.removeByPtr(entry.key_ptr);
+		_ = set.removeByPtr(entry.key_ptr);
 	} else {
 		tst.failPrint("treeTest FAILURE with key: {s}\n", .{ key });
 		// try tst.expect(false);
@@ -79,10 +102,10 @@ fn makeSet(stuff: []const PathToResultTag) !Set {
 	return set;
 }
 
-fn iterateTest(paths: []const []const u8, results: []const PathToResultTag) !void {
+fn iterateTest(paths: anytype, comptime opts: Cmp.TrunkOpts, results: []const PathToResultTag) !void {
 	var set = try makeSet(results);
 	defer set.deinit();
-	try iterateAll(paths, treeTest, &set);
+	try iterateAll(paths, opts, treeTest, &set);
 	if (set.count() != 0) {
 		tst.failPrint("treeTest failure: {any} keys remain.\n", .{ set.count() });
 		try tst.expect(false);
@@ -99,7 +122,20 @@ test "simple" {
 		.{"dir/diff", .different},
 		.{"dir/noexist", .err},
 	};
-	try iterateTest(&.{"./simple-1", "./simple-2"}, &results);
+	try iterateTest(&.{"./simple-1", "./simple-2"}, default_opts, &results);
+}
+
+test "simple emit dirs on exit" {
+	const results = [_]PathToResultTag {
+		.{"same", .same},
+		.{"diff", .different},
+		.{"noexist", .err},
+		.{"dir", .directory},
+		.{"dir/same", .same},
+		.{"dir/diff", .different},
+		.{"dir/noexist", .err},
+	};
+	try iterateTest(&.{"./simple-1", "./simple-2"}, .{.dirs_emit_on_exit = true}, &results);
 }
 
 test "hiearchy-1" {
@@ -109,22 +145,22 @@ test "hiearchy-1" {
 		.{"noexist", .err},
 		.{"hiearchy", .err},
 	};
-	try iterateTest(&.{"./hiearchy", "./hiearchy/hiearchy"}, &results);
+	try iterateTest(&.{"./hiearchy", "./hiearchy/hiearchy"}, default_opts, &results);
 }
 test "hiearchy-2" {
 	const results = [_]PathToResultTag {
 		.{"same", .same},
 		.{"diff", .different},
 	};
-	try iterateTest(&.{"./hiearchy/hiearchy", "./hiearchy"}, &results);
+	try iterateTest(&.{"./hiearchy/hiearchy", "./hiearchy"}, default_opts, &results);
 }
 
 test "non-dir" {
-	iterateAll(&.{"simple-1", "file"}, treeInfo, {}) catch |err| {
+	iterateAll(.{"simple-1", "file"}, default_opts, treeInfo, {}) catch |err| {
 		if (err == Io.Dir.OpenError.NotDir) return;
 		return err;
 	};
-	iterateAll(&.{"file", "simple-1"}, treeInfo, {}) catch |err| {
+	iterateAll(.{"file", "simple-1"}, default_opts, treeInfo, {}) catch |err| {
 		if (err == Io.Dir.OpenError.NotDir) return;
 		return err;
 	};
@@ -132,7 +168,7 @@ test "non-dir" {
 
 test "empty-1" {
 	const results = [_]PathToResultTag {};
-	try iterateTest(&.{"empty", "simple-1"}, &results);
+	try iterateTest(&.{"empty", "simple-1"}, default_opts, &results);
 }
 test "empty-2" {
 	const results = [_]PathToResultTag {
@@ -141,7 +177,7 @@ test "empty-2" {
 		.{"noexist", .err},
 		.{"dir", .err},
 	};
-	try iterateTest(&.{"simple-1", "empty"}, &results);
+	try iterateTest(&.{"simple-1", "empty"}, default_opts, &results);
 }
 
 test "depth-1" {
@@ -149,14 +185,14 @@ test "depth-1" {
 		.{"dir", .directory},
 		.{"dir/file", .err},
 	};
-	try iterateTest(&.{"depth-1", "depth-2"}, &results);
+	try iterateTest(&.{"depth-1", "depth-2"}, default_opts, &results);
 }
 test "depth-2" {
 	const results = [_]PathToResultTag {
 		.{"dir", .directory},
 		.{"dir/dir", .err},
 	};
-	try iterateTest(&.{"depth-2", "depth-1"}, &results);
+	try iterateTest(&.{"depth-2", "depth-1"}, default_opts, &results);
 }
 
 test "triples" {
@@ -169,7 +205,7 @@ test "triples" {
 		.{"dir/diff", .different},
 		.{"dir/noexist", .err},
 	};
-	try iterateTest(&.{"./simple-1", "./simple-2", "./simple-3"}, &results1);
+	try iterateTest(&.{"./simple-1", "./simple-2", "./simple-3"}, default_opts, &results1);
 	const results2 = [_]PathToResultTag {
 		.{"same", .same},
 		.{"diff", .different},
@@ -177,7 +213,15 @@ test "triples" {
 		.{"dir/same", .same},
 		.{"dir/diff", .different},
 	};
-	try iterateTest(&.{"./simple-3", "./simple-1", "./simple-2"}, &results2);
+	try iterateTest(&.{"./simple-3", "./simple-1", "./simple-2"}, default_opts, &results2);
+}
+
+fn outInfo(_: anytype, out: anytype) anyerror!void {
+	print("{s}: {any}\n", .{ out.name, @as(Cmp.ResultTag, out.result) });
+}
+
+test "no names" {
+	try iterateAll(&.{"simple-1", "simple-2"}, .{}, outInfo, {});
 }
 
 test "tests:afterAll" {

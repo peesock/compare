@@ -7,12 +7,16 @@ pub fn hasField (comptime t: type, comptime field: []const u8) bool {
 	return if (std.meta.fieldIndex(t, field)) |_| true else false;
 }
 
-pub fn isArray(comptime info: std.lang.Type) bool {
-	if (info == .array or
-	   (info.pointer.size == .one and @typeInfo(info.pointer.child) == .array))
-	   return true;
-	if (info == .pointer and info.pointer.size == .slice) return false;
-	@compileError("Must be array or slice.");
+pub fn isArray(comptime info: std.lang.Type) ?bool {
+	if (info == .array)
+	return true;
+	if (info == .pointer) {
+		if (info.pointer.size == .one and @typeInfo(info.pointer.child) == .array)
+			return true;
+		if (info.pointer.size == .slice)
+			return false;
+	}
+	return null;
 }
 
 pub fn readStreamingAll(file: Io.File, io: Io, buffer: []u8) Io.File.ReadStreamingError!void {

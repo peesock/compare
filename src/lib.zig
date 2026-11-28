@@ -2,7 +2,6 @@
 const std = @import("std");
 const utils = @import("utils.zig");
 const Io = std.Io;
-const c = std.c;
 const linux = std.os.linux;
 const log = std.log;
 const print = std.debug.print;
@@ -20,6 +19,7 @@ pub const FileError = Io.Dir.StatFileError || Io.Dir.AccessError || Io.File.Read
 // make compatible with other unix-likes
 // docs
 // other notes i spread around in the code,,,
+// tests for bad permissions
 
 /// Possible results for file-by-file comparison.
 pub const Result = union(ResultTag) {
@@ -229,48 +229,79 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 }
 
 
+pub const TrunkOpts = struct {
+	/// store names for each directory in iterator.
+	use_names: bool = false,
+	/// directory results will be deferred until they end, implies use_names.
+	dirs_emit_on_exit: bool = false
+};
 
+// I think zig is not smart enough to let me use runtime anytype here.
 /// T must be TypeOf array or slice of []const u8. Use the actual value in `init()`.
-/// I think zig is not smart enough to let me use runtime anytype here.
-pub fn TrunkIterator(comptime T: type) type {
+pub fn TrunkIterator(comptime T: type, comptime Opts: TrunkOpts) type {
+	const opts: TrunkOpts = comptime blk: {
+		var opts = Opts;
+		if (opts.dirs_emit_on_exit) opts.use_names = true;
+		break :blk opts;
+	};
+	comptime var T_coerced = T;
 	const T_info = @typeInfo(T);
-	const is_array = utils.isArray(T_info);
-	if (std.meta.Elem(T) != []const u8) @compileError("Must be array or slice of []const u8.");
+	const is_array = utils.isArray(T_info) orelse blk: {
+		if (T_info == .pointer) {
+			const info = @typeInfo(T_info.pointer.child);
+			if (info == .@"struct" and info.@"struct".is_tuple) {
+				// equivalent type is a slice:
+				T_coerced = []const []const u8;
+				break :blk false;
+			}
+		}
+		if (T_info == .@"struct" and T_info.@"struct".is_tuple) {
+			// equivalent type is an array:
+			T_coerced = [T_info.@"struct".field_names.len][]const u8;
+			break :blk true;
+		}
+		@compileError("wrong type");
+	};
+	if (std.meta.Elem(T_coerced) != []const u8) @compileError("Must be array or slice of []const u8.");
 
 	return struct {
 		alloc: Allocator,
 		io: Io,
-		/// stack representing directory tree. first item is used for iteration.
 		levels: std.ArrayList(Level),
-		/// pointer to levels.last().
-		current: *Level,
-		/// compare() result from last call to next().
-		result: Result = .{ .incomparable = .unknown },
+		current: *Level = undefined,
+		info: enum { normal, dir, dir_err, dir_emit } = .normal,
+		dentry: Io.Dir.Entry = undefined,
 
 		const Self = @This();
-		// the entire reason this is generic:
-		const Branches = if (is_array) [T_info.array.len]Io.Dir else []Io.Dir;
 		const Level = struct {
 			iter: Io.Dir.Iterator,
 			branches: Branches,
+			name: if (opts.use_names) Name else void,
+		};
+		pub const Branches = if (is_array) [@typeInfo(T_coerced).array.len]Io.Dir else []Io.Dir;
+
+		const Name = struct {
 			name_buf: [Io.Dir.max_name_bytes]u8 = undefined, // this gets large for windows.
 			name_len: u16 = 0,
 
-			pub fn name(self: *const @This()) []const u8 {
+			pub fn slice(self: *const @This()) []const u8 {
 				return self.name_buf[0..self.name_len];
+			}
+			pub fn set(self: *@This(), string: []const u8) void {
+				self.name_len = @intCast(string.len);
+				@memcpy(self.name_buf[0..string.len], string);
 			}
 		};
 
 		/// Run deinit() when done.
-		pub fn init(alloc: Allocator, io: Io, paths: T) !Self {
-			const dirs = try createDirs(alloc, io, paths);
+		pub fn init(alloc: Allocator, io: Io, paths: T_coerced) !Self {
+			const level = try createLevel(alloc, io, paths);
 			var levels = try std.ArrayList(Level).initCapacity(alloc, 1);
-			levels.appendAssumeCapacity(dirs);
+			levels.appendAssumeCapacity(level);
 			return Self {
 				.alloc = alloc,
 				.io = io,
 				.levels = levels,
-				.current = &levels.items[0],
 			};
 		}
 
@@ -285,26 +316,124 @@ pub fn TrunkIterator(comptime T: type) type {
 			self.levels.deinit(self.alloc);
 		}
 
-		fn createDirs(alloc: Allocator, io: Io, input: anytype) !Level {
+		/// Output of next().
+		pub const Item = struct {
+			result: Result,
+			name: []const u8,
+			dirfds: Branches,
+		};
+
+		pub fn next(self: *Self) !?Item {
+			self.current = self.levels.lastPtr() orelse return null;
+			outer: while (true) {
+				switch (self.info) {
+					.dir => {
+						errdefer self.info = .normal;
+						const level = try createLevel(self.alloc, self.io, .{self.current, self.dentry.name});
+						if (opts.use_names) {
+							self.current.name.set(self.dentry.name);
+						}
+						const ptr = try self.levels.addOne(self.alloc);
+						ptr.* = level;
+						self.current = ptr;
+					},
+					.dir_err => {
+						if (opts.dirs_emit_on_exit) {
+							self.info = .normal;
+							return self.emitDir();
+						}
+					},
+					else => {}
+				}
+				while (true) {
+					// iterate current dir!
+					self.dentry = self.current.iter.next(self.io) catch |err| {
+						// error, end dir
+						self.info = .dir_err;
+						self.dirsRemove();
+						return err;
+					} orelse {
+						// normal end of dir
+						self.dirsRemove();
+						self.current = self.levels.lastPtr() orelse return null;
+						if (opts.dirs_emit_on_exit) {
+							return self.emitDir();
+						}
+						continue;
+					};
+					break;
+				}
+
+				const result = try compare(self.alloc, self.io, .{
+					.name = self.dentry.name,
+					.dirs = self.current.branches,
+				});
+				if (result == .directory) {
+					self.info = .dir;
+					if (opts.dirs_emit_on_exit) continue :outer;
+				}
+				else self.info = .normal;
+				return .{
+					.result = result,
+					.name = self.dentry.name,
+					.dirfds = self.current.branches,
+				};
+			}
+		}
+
+		/// Allocates current full path name. Must be freed by caller.
+		pub fn fullName(self: Self, alloc: Allocator) ![]const u8 {
+			const list: [][]const u8 = try alloc.alloc([]const u8, self.levels.items.len);
+			defer alloc.free(list);
+			const levels = self.levels.items;
+			const last = levels.len-1;
+			if (last > 0) {
+				var i: usize = 0;
+				while (i < last) : (i += 1) {
+					list[i] = levels[i].name.slice();
+				}
+			}
+			list[last] = if (self.info == .dir_emit)
+				levels[last].name.slice()
+			else
+				self.dentry.name;
+			return try std.fs.path.join(alloc, list);
+		}
+
+		fn emitDir(self: *Self) Item {
+			self.info = .dir_emit;
+			return .{
+				.name = self.current.name.slice(),
+				.dirfds = self.current.branches,
+				.result = .directory,
+			};
+		}
+
+		fn dirsRemove(self: *Self) void {
+			for (self.current.branches) |dir| dir.close(self.io);
+			if (!is_array) self.alloc.free(self.current.branches);
+			_ = self.levels.pop().?;
+		}
+
+		fn createLevel(alloc: Allocator, io: Io, input: anytype) !Level {
 			var branches: Branches = undefined;
 			var i: usize = 1;
-			if (@TypeOf(input) == *Level) {
-				const dir = @as(*Level, input);
-				const trunk_name = dir.name();
-				if (!is_array) branches = try alloc.alloc(Io.Dir, dir.branches.len);
+			if (@typeInfo(@TypeOf(input)) == .@"struct") { // tuple
+				const level: *Level, const trunk_name: []const u8 = input;
+				if (!is_array) branches = try alloc.alloc(Io.Dir, level.branches.len);
 				errdefer if (!is_array) alloc.free(branches);
-				const trunk = try dir.branches[0].openDir(io, trunk_name, .{
+				const trunk = try level.branches[0].openDir(io, trunk_name, .{
 					.follow_symlinks = false,
 					.iterate = true
 				});
 				branches[0] = trunk;
-				while (i < dir.branches.len) : (i += 1) {
-					branches[i] = try dir.branches[i].openDir(io, trunk_name, .{
+				while (i < level.branches.len) : (i += 1) {
+					branches[i] = try level.branches[i].openDir(io, trunk_name, .{
 						.follow_symlinks = false
 					});
 				}
 			}
-			else if (std.meta.Elem(@TypeOf(input)) == []const u8) {
+			else { // [][]const u8
 				const cwd = Io.Dir.cwd();
 				// todo: option to make trunk the dir with smallest st_size.
 				if (!is_array) branches = try alloc.alloc(Io.Dir, input.len);
@@ -320,90 +449,11 @@ pub fn TrunkIterator(comptime T: type) type {
 					});
 				}
 			}
-			else @compileError("you are so dumb");
-
 			return Level {
 				.iter = branches[0].iterate(),
 				.branches = branches,
+				.name = if (opts.use_names) .{} else {}
 			};
-		}
-
-		/// Returns current name. Unsafe.
-		pub fn name(self: Self) []const u8 {
-			return self.current.name();
-		}
-
-		// Allocates current full path name. Must be freed by caller.
-		pub fn fullName(self: Self, alloc: Allocator) ![]const u8 {
-			var list = try std.ArrayList([]const u8).initCapacity(alloc, self.levels.items.len);
-			defer list.deinit(alloc);
-			for (self.levels.items) |*dir| {
-				list.appendAssumeCapacity(dir.name());
-			}
-			return try std.fs.path.join(alloc, list.items);
-		}
-
-		pub fn next(self: *Self) !?void {
-			if (self.result == .directory) {
-				errdefer self.result = .{ .incomparable = .unknown };
-				const dir = try createDirs(self.alloc, self.io, self.current);
-				self.current = try self.levels.addOne(self.alloc);
-				self.current.* = dir;
-			}
-
-			var dentry: Io.Dir.Entry = undefined;
-			while (true) {
-				// iterate current dir!
-				self.current = self.levels.lastPtr() orelse return null;
-				dentry = self.current.iter.next(self.io) catch |err| {
-					// strange error, but keep going anyway...
-					self.dirsRemove();
-					return err;
-				} orelse {
-					self.dirsRemove();
-					continue;
-				};
-				break;
-			}
-			self.current.name_len = @intCast(dentry.name.len);
-			@memcpy(self.current.name_buf[0..dentry.name.len], dentry.name);
-
-			const out = .{
-				.name = self.name(),
-				.dirs = self.current.branches,
-			};
-			self.result = try compare(self.alloc, self.io, out);
-		}
-
-		fn dirsRemove(self: *Self) void {
-			for (self.current.branches) |dir| dir.close(self.io);
-			if (!is_array) self.alloc.free(self.current.branches);
-			_ = self.levels.pop().?;
 		}
 	};
-}
-
-/// Create TrunkIterator and iterate through it with `func` and `data` all at once.
-/// `func` needs the following signature: `fn (iter: *TrunkIterator, data: anytype) anyerror!void`.
-/// `data` parameter can be excluded.
-/// `data` is a pointer of any type, or void.
-pub fn iterateAll (alloc: Allocator, io: Io, paths: anytype, comptime func: anytype, data: anytype) anyerror!void {
-	const dataType = @TypeOf(data);
-	const funcType = @TypeOf(func);
-	if (@typeInfo(funcType) != .@"fn") @compileError("func should be a function.");
-
-	const Func = if (dataType == void)
-		fn (iter: anytype) anyerror!void
-		else if (@typeInfo(dataType) == .pointer)
-			fn (iter: anytype, data: dataType) anyerror!void
-			else
-			@compileError("data must be void or pointer.");
-	if (funcType != Func) @compileError("func parameters or data is wrong.");
-
-	var iter = try TrunkIterator(@TypeOf(paths)).init(alloc, io, paths);
-	defer iter.deinit();
-	while (true) {
-		try iter.next() orelse break;
-		try if (dataType == void) func(&iter) else func(&iter, data);
-	}
 }
