@@ -145,7 +145,7 @@ test "symlink hardlink" {
 }
 
 test "directory" {
-	try expectEqual(.incomparable, try compareTag(&.{"dir-1", "dir-2"}));
+	try expectEqual(.directory, try compareTag(&.{"dir-1", "dir-2"}));
 }
 
 test "fifo" {

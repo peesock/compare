@@ -94,7 +94,7 @@ test "simple" {
 		.{"same", .same},
 		.{"diff", .different},
 		.{"noexist", .err},
-		.{"dir", .incomparable},
+		.{"dir", .directory},
 		.{"dir/same", .same},
 		.{"dir/diff", .different},
 		.{"dir/noexist", .err},
@@ -146,14 +146,14 @@ test "empty-2" {
 
 test "depth-1" {
 	const results = [_]PathToResultTag {
-		.{"dir", .incomparable},
+		.{"dir", .directory},
 		.{"dir/file", .err},
 	};
 	try iterateTest(&.{"depth-1", "depth-2"}, &results);
 }
 test "depth-2" {
 	const results = [_]PathToResultTag {
-		.{"dir", .incomparable},
+		.{"dir", .directory},
 		.{"dir/dir", .err},
 	};
 	try iterateTest(&.{"depth-2", "depth-1"}, &results);
@@ -164,7 +164,7 @@ test "triples" {
 		.{"same", .same},
 		.{"diff", .different},
 		.{"noexist", .err},
-		.{"dir", .incomparable},
+		.{"dir", .directory},
 		.{"dir/same", .same},
 		.{"dir/diff", .different},
 		.{"dir/noexist", .err},
@@ -173,7 +173,7 @@ test "triples" {
 	const results2 = [_]PathToResultTag {
 		.{"same", .same},
 		.{"diff", .different},
-		.{"dir", .incomparable},
+		.{"dir", .directory},
 		.{"dir/same", .same},
 		.{"dir/diff", .different},
 	};

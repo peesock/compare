@@ -14,7 +14,6 @@ const Allocator = std.mem.Allocator;
 pub const FileError = Io.Dir.StatFileError || Io.Dir.AccessError || Io.File.ReadStreamingError;
 
 // todo:
-// add .directory back
 // optimize allocators for compare() and friends
 // maybe optimize for d_ino and d_type in compare()
 // close and reopen files upon changing hiearchies for resource usage?
@@ -33,10 +32,10 @@ pub const Result = union(ResultTag) {
 	// diffkind: struct { Kind, Kind },
 	/// Files link to the same inode.
 	link: Kind,
-	/// Files can't be compared (directories, FIFOs, sockets).
+	/// Files can't be compared (FIFOs, sockets, unknown files).
 	incomparable: Kind,
-	/// Unknown file, can't compare.
-	unknown,
+	/// Files are directories.
+	directory,
 	/// A file operation returned an error.
 	err: struct { FileError, usize },
 };
@@ -46,7 +45,7 @@ pub const ResultTag = enum {
 	diffkind,
 	link,
 	incomparable,
-	unknown,
+	directory,
 	err,
 };
 
@@ -224,12 +223,8 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 			}
 			return .{ .same = kind };
 		},
-		.directory,
-		.named_pipe,
-		.unix_domain_socket => {
-			return .{ .incomparable = kind };
-		},
-		else => return .unknown
+		.directory => return .directory,
+		else => return .{ .incomparable = kind }
 	}
 }
 
@@ -250,7 +245,7 @@ pub fn TrunkIterator(comptime T: type) type {
 		/// pointer to levels.last().
 		current: *Level,
 		/// compare() result from last call to next().
-		result: Result = .unknown,
+		result: Result = .{ .incomparable = .unknown },
 
 		const Self = @This();
 		// the entire reason this is generic:
@@ -349,8 +344,8 @@ pub fn TrunkIterator(comptime T: type) type {
 		}
 
 		pub fn next(self: *Self) !?void {
-			if (self.result == .incomparable and self.result.incomparable == .directory) {
-				errdefer self.result = .unknown;
+			if (self.result == .directory) {
+				errdefer self.result = .{ .incomparable = .unknown };
 				const dir = try createDirs(self.alloc, self.io, self.current);
 				self.current = try self.levels.addOne(self.alloc);
 				self.current.* = dir;
