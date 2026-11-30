@@ -66,6 +66,10 @@ test "tests:beforeAll" {
 	try Io.sleep(io, .fromMilliseconds(300), .awake);
 }
 
+fn outInfo(_: anytype, out: anytype) anyerror!void {
+	print("{s}: {any}\n", .{ out.name, @as(Cmp.ResultTag, out.result) });
+}
+
 fn treeInfo(iter: anytype, item: anytype) anyerror!void {
 	const path = try iter.fullName(alloc);
 	print("{s}: {any}\n", .{ path, @as(Cmp.ResultTag, item.result) });
@@ -114,26 +118,26 @@ fn iterateTest(paths: anytype, comptime opts: Cmp.TrunkOpts, results: []const Pa
 
 test "simple" {
 	const results = [_]PathToResultTag {
-		.{"same", .same},
-		.{"diff", .different},
-		.{"noexist", .err},
+		.{"same1", .same},
+		.{"diff1", .different},
+		.{"noexist1", .err},
 		.{"dir", .directory},
-		.{"dir/same", .same},
-		.{"dir/diff", .different},
-		.{"dir/noexist", .err},
+		.{"dir/same2", .same},
+		.{"dir/diff2", .different},
+		.{"dir/noexist2", .err},
 	};
 	try iterateTest(&.{"./simple-1", "./simple-2"}, default_opts, &results);
 }
 
 test "simple emit dirs on exit" {
 	const results = [_]PathToResultTag {
-		.{"same", .same},
-		.{"diff", .different},
-		.{"noexist", .err},
+		.{"same1", .same},
+		.{"diff1", .different},
+		.{"noexist1", .err},
 		.{"dir", .directory},
-		.{"dir/same", .same},
-		.{"dir/diff", .different},
-		.{"dir/noexist", .err},
+		.{"dir/same2", .same},
+		.{"dir/diff2", .different},
+		.{"dir/noexist2", .err},
 	};
 	try iterateTest(&.{"./simple-1", "./simple-2"}, .{.dirs_emit_on_exit = true}, &results);
 }
@@ -172,9 +176,9 @@ test "empty-1" {
 }
 test "empty-2" {
 	const results = [_]PathToResultTag {
-		.{"same", .err},
-		.{"diff", .err},
-		.{"noexist", .err},
+		.{"same1", .err},
+		.{"diff1", .err},
+		.{"noexist1", .err},
 		.{"dir", .err},
 	};
 	try iterateTest(&.{"simple-1", "empty"}, default_opts, &results);
@@ -182,42 +186,38 @@ test "empty-2" {
 
 test "depth-1" {
 	const results = [_]PathToResultTag {
-		.{"dir", .directory},
-		.{"dir/file", .err},
+		.{"dir1", .directory},
+		.{"dir1/file", .err},
 	};
 	try iterateTest(&.{"depth-1", "depth-2"}, default_opts, &results);
 }
 test "depth-2" {
 	const results = [_]PathToResultTag {
-		.{"dir", .directory},
-		.{"dir/dir", .err},
+		.{"dir1", .directory},
+		.{"dir1/dir2", .err},
 	};
 	try iterateTest(&.{"depth-2", "depth-1"}, default_opts, &results);
 }
 
 test "triples" {
 	const results1 = [_]PathToResultTag {
-		.{"same", .same},
-		.{"diff", .different},
-		.{"noexist", .err},
+		.{"same1", .same},
+		.{"diff1", .different},
+		.{"noexist1", .err},
 		.{"dir", .directory},
-		.{"dir/same", .same},
-		.{"dir/diff", .different},
-		.{"dir/noexist", .err},
+		.{"dir/same2", .same},
+		.{"dir/diff2", .different},
+		.{"dir/noexist2", .err},
 	};
 	try iterateTest(&.{"./simple-1", "./simple-2", "./simple-3"}, default_opts, &results1);
 	const results2 = [_]PathToResultTag {
-		.{"same", .same},
-		.{"diff", .different},
+		.{"same1", .same},
+		.{"diff1", .different},
 		.{"dir", .directory},
-		.{"dir/same", .same},
-		.{"dir/diff", .different},
+		.{"dir/same2", .same},
+		.{"dir/diff2", .different},
 	};
 	try iterateTest(&.{"./simple-3", "./simple-1", "./simple-2"}, default_opts, &results2);
-}
-
-fn outInfo(_: anytype, out: anytype) anyerror!void {
-	print("{s}: {any}\n", .{ out.name, @as(Cmp.ResultTag, out.result) });
 }
 
 test "no names" {

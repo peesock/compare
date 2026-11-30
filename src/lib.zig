@@ -3,7 +3,6 @@ const std = @import("std");
 const utils = @import("utils.zig");
 const Io = std.Io;
 const linux = std.os.linux;
-const log = std.log;
 const print = std.debug.print;
 
 const Kind = Io.File.Kind;
@@ -15,8 +14,6 @@ pub const FileError = Io.Dir.StatFileError || Io.Dir.AccessError || Io.File.Read
 // todo:
 // optimize allocators for compare() and friends
 // maybe optimize for d_ino and d_type in compare()
-// close and reopen files upon changing hiearchies for resource usage?
-// make compatible with other unix-likes
 // docs
 // other notes i spread around in the code,,,
 // tests for bad permissions
