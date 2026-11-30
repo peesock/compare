@@ -97,19 +97,19 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 	std.debug.assert(len >= 2);
 
 	// note: benchmark this for allocation with arrays.
-	const stats: []linux.Statx = try alloc.alloc(linux.Statx, len);
+	const stats = try alloc.alloc(utils.BufType, len);
 	defer alloc.free(stats);
 	for (list, 0..) |item, i| {
 		stats[i] = switch (in_type) {
-			.full => utils.statx(item.dir, item.name),
-			.dir => utils.statx(input.dir, item),
-			.name => utils.statx(item, input.name),
+			.full => utils.stat(item.dir, item.name),
+			.dir => utils.stat(input.dir, item),
+			.name => utils.stat(item, input.name),
 		} catch |err| return .{ .err = .{ err, i } };
 	}
-	const kinds: []Kind = try alloc.alloc(Kind, len);
+	const kinds = try alloc.alloc(Kind, len);
 	defer alloc.free(kinds);
 	for (stats, 0..) |stat, i| {
-		kinds[i] = statxKind(stat.mode);
+		kinds[i] = statxKind(@intCast(stat.mode));
 	}
 	var i: usize = 1;
 	var link = true;
@@ -117,10 +117,17 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 	while (i < len) : (i += 1) {
 			if (kind != kinds[i]) return .diffkind;
 			if (link) {
-				if (stats[0].ino       != stats[i].ino       or
-				    stats[0].dev_minor != stats[i].dev_minor or
-				    stats[0].dev_major != stats[i].dev_major)
-				link = false;
+				if (utils.BufType == std.c.Stat) {
+					if (stats[0].ino != stats[i].ino or
+					    stats[0].dev != stats[i].dev)
+					link = false;
+				}
+				else {
+					if (stats[0].ino       != stats[i].ino       or
+					    stats[0].dev_minor != stats[i].dev_minor or
+					    stats[0].dev_major != stats[i].dev_major)
+					link = false;
+				}
 			}
 	}
 	if (link) return .{ .link = kind };
@@ -149,13 +156,13 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 			while (i < len) : (i += 1) {
 				if (stats[0].size != stats[i].size) return .{ .different = kind };
 			}
-			const size = stats[0].size;
+			const size: usize = @intCast(stats[0].size);
 			if (size == 0) return .{ .same = kind };
 			const default_bufsiz = 128 * 1024;
 			const bufsiz: usize = if (size > default_bufsiz) blk: {
-				var b: usize = stats[0].blksize;
+				var b: usize = @intCast(stats[0].blksize);
 				while (i < len) : (i += 1) {
-					if (stats[i].blksize > b) b = stats[i].blksize;
+					if (stats[i].blksize > b) b = @intCast(stats[i].blksize);
 				}
 				break :blk if (b > default_bufsiz) b else default_bufsiz;
 			} else size;
@@ -195,7 +202,7 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 
 		.sym_link => {
 			i = 1;
-			const size = stats[0].size;
+			const size: usize = @intCast(stats[0].size);
 			while (i < len) : (i += 1) {
 				if (size != stats[i].size) return .{ .different = kind };
 			}
@@ -218,8 +225,13 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 		.character_device => {
 			i = 1;
 			while (i < len) : (i += 1) {
-				if (stats[0].rdev_minor != stats[i].rdev_minor or stats[0].rdev_major != stats[i].rdev_major)
-					return .{ .different = kind };
+				if (utils.BufType == std.c.Stat) {
+					if (stats[0].rdev != stats[i].rdev)
+						return .{ .different = kind };
+				} else {
+					if (stats[0].rdev_minor != stats[i].rdev_minor or stats[0].rdev_major != stats[i].rdev_major)
+						return .{ .different = kind };
+				}
 			}
 			return .{ .same = kind };
 		},

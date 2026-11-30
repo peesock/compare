@@ -1,6 +1,11 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub fn build(b: *std.Build) void {
+	const link_libc: bool = switch (builtin.target.os.tag) {
+		.linux => false,
+		else => true
+	};
 	const target = b.standardTargetOptions(.{});
 	const optimize = b.standardOptimizeOption(.{});
 
@@ -8,6 +13,7 @@ pub fn build(b: *std.Build) void {
 		.root_source_file = b.path("src/lib.zig"),
 		.target = target,
 		.optimize = optimize,
+		.link_libc = link_libc,
 	});
 
 	const exe = b.addExecutable(.{
@@ -16,6 +22,7 @@ pub fn build(b: *std.Build) void {
 			.root_source_file = b.path("src/main.zig"),
 			.target = target,
 			.optimize = optimize,
+			.link_libc = link_libc,
 			.imports = &.{
 				.{ .name = "cmp", .module = mod },
 			},
@@ -38,6 +45,7 @@ pub fn build(b: *std.Build) void {
 			.root_source_file = b.path("tests/tree.zig"),
 			.target = target,
 			.optimize = optimize,
+			.link_libc = link_libc,
 			.imports = &.{
 				.{ .name = "cmp", .module = mod },
 			},
@@ -53,6 +61,7 @@ pub fn build(b: *std.Build) void {
 			.root_source_file = b.path("tests/single.zig"),
 			.target = target,
 			.optimize = optimize,
+			.link_libc = link_libc,
 			.imports = &.{
 				.{ .name = "cmp", .module = mod },
 			},
