@@ -8,14 +8,13 @@ const Io = std.Io;
 const io: Io = tst.io;
 const linux = std.os.linux;
 const gpa: std.mem.Allocator = tst.allocator;
-var arena = std.heap.ArenaAllocator.init(gpa);
 const print = std.debug.print;
 
-fn compare(names: []const []const u8) !Cmp.Result {
+fn compare(names: anytype) !Cmp.Result {
 	return try Cmp.compare(gpa, io, .{ .dir = Io.Dir.cwd(), .names = names });
 }
 
-fn compareTag(names: []const []const u8) !Cmp.ResultTag {
+fn compareTag(names: anytype) !Cmp.ResultTag {
 	return try compare(names);
 }
 

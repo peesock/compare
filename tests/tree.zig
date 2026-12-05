@@ -7,46 +7,47 @@ const Io = std.Io;
 const io: Io = tst.io;
 const linux = std.os.linux;
 // var alloc_wrapper = std.heap.DebugAllocator(.{}).init;
-var alloc_wrapper = std.heap.SafeAllocator.init(std.heap.page_allocator, .{});
-const alloc = alloc_wrapper.allocator();
+// const alloc = alloc_wrapper.allocator();
+const alloc = tst.allocator;
 // const alloc = std.heap.smp_allocator;
-var arena = std.heap.ArenaAllocator.init(alloc);
 const print = std.debug.print;
 
 const Cmp = @import("cmp");
 const TrunkIterator = Cmp.TrunkIterator;
 
+var Work: Io.Dir = undefined;
 const default_opts = Cmp.TrunkOpts {
-	.use_names = true
+	.store_names = true
 };
 /// Create TrunkIterator and iterate through it with `func` and `data` all at once.
-pub fn iterateAll (paths: anytype, comptime opts: Cmp.TrunkOpts, comptime func: anytype, data: anytype) anyerror!void {
+pub fn iterateAll (names: anytype, comptime opts: Cmp.TrunkOpts, comptime func: anytype, data: anytype) anyerror!void {
 	const funcType = @TypeOf(func);
 	if (@typeInfo(funcType) != .@"fn") @compileError("func should be a function.");
 
 	const Func = if (@TypeOf(data) == void)
-		fn (iter: anytype, item: anytype) anyerror!void else
-		fn (iter: anytype, item: anytype, data: anytype) anyerror!void;
+		fn (iter: anytype, res: Cmp.Result) anyerror!void else
+		fn (iter: anytype, res: Cmp.Result, data: anytype) anyerror!void;
 
 	if (funcType != Func) @compileError("func parameters are wrong.");
 
-	var iter = try TrunkIterator(@TypeOf(paths), opts).init(alloc, io, paths);
+	const args = .{.dir = Work, .names = names};
+	var iter = try TrunkIterator(@TypeOf(args), opts).init(alloc, io, args);
 	defer iter.deinit();
 	while (true) {
 		const out = try iter.next() orelse break;
 		if (@TypeOf(data) == void)
-			try func(iter, out)
+			try func(&iter, out)
 		else {
-			try func(iter, out, data);
+			try func(&iter, out, data);
 		}
 	}
 }
 
 fn setup() !void {
 	const work_path = "./work/tree";
-
 	const cwd = Io.Dir.cwd();
-	const work = cwd.openDir(io, work_path, .{}) catch |err| blk: {
+
+	Work = cwd.openDir(io, work_path, .{}) catch |err| blk: {
 		if (err == Io.Dir.AccessError.FileNotFound) {
 			std.debug.print("Creating files in '{s}'\n", .{work_path});
 			const work = try cwd.openDir(io, "./work", .{});
@@ -58,7 +59,6 @@ fn setup() !void {
 		}
 		return err;
 	};
-	std.process.setCurrentDir(io, work) catch unreachable;
 }
 
 test "tests:beforeAll" {
@@ -66,22 +66,18 @@ test "tests:beforeAll" {
 	try Io.sleep(io, .fromMilliseconds(300), .awake);
 }
 
-fn outInfo(_: anytype, out: anytype) anyerror!void {
-	print("{s}: {any}\n", .{ out.name, @as(Cmp.ResultTag, out.result) });
+fn outInfo(iter: anytype, res: Cmp.Result) anyerror!void {
+	print("{s}: {any}\n", .{ iter.nameFile(), @as(Cmp.ResultTag, res) });
 }
 
-fn treeInfo(iter: anytype, item: anytype) anyerror!void {
-	const path = try iter.fullName(alloc);
-	print("{s}: {any}\n", .{ path, @as(Cmp.ResultTag, item.result) });
-	alloc.free(path);
+fn treeInfo(iter: anytype, res: Cmp.Result) anyerror!void {
+	print("{s}: {any}\n", .{ try iter.nameFull(), @as(Cmp.ResultTag, res) });
 }
 
-fn treeTest(iter: anytype, out: anytype, set: anytype) anyerror!void {
-	try treeInfo(iter, out);
-	const path = try iter.fullName(alloc);
-	defer alloc.free(path);
+fn treeTest(iter: anytype, res: Cmp.Result, set: anytype) anyerror!void {
+	try treeInfo(iter, res);
 	var buf: [256]u8 = undefined;
-	const key = try std.mem.print(&buf, "{s}: {any}", .{path, @as(Cmp.ResultTag, out.result)});
+	const key = try std.mem.print(&buf, "{s}: {any}", .{try iter.nameFull(), @as(Cmp.ResultTag, res)});
 	if (set.getEntry(key)) |entry| {
 		alloc.free(entry.key_ptr.*);
 		_ = set.removeByPtr(entry.key_ptr);
@@ -129,19 +125,6 @@ test "simple" {
 	try iterateTest(&.{"./simple-1", "./simple-2"}, default_opts, &results);
 }
 
-test "simple emit dirs on exit" {
-	const results = [_]PathToResultTag {
-		.{"same1", .same},
-		.{"diff1", .different},
-		.{"noexist1", .err},
-		.{"dir", .directory},
-		.{"dir/same2", .same},
-		.{"dir/diff2", .different},
-		.{"dir/noexist2", .err},
-	};
-	try iterateTest(&.{"./simple-1", "./simple-2"}, .{.dirs_emit_on_exit = true}, &results);
-}
-
 test "hiearchy-1" {
 	const results = [_]PathToResultTag {
 		.{"same", .same},
@@ -160,11 +143,11 @@ test "hiearchy-2" {
 }
 
 test "non-dir" {
-	iterateAll(.{"simple-1", "file"}, default_opts, treeInfo, {}) catch |err| {
+	iterateAll(&.{"simple-1", "file"}, default_opts, treeInfo, {}) catch |err| {
 		if (err == Io.Dir.OpenError.NotDir) return;
 		return err;
 	};
-	iterateAll(.{"file", "simple-1"}, default_opts, treeInfo, {}) catch |err| {
+	iterateAll(&.{"file", "simple-1"}, default_opts, treeInfo, {}) catch |err| {
 		if (err == Io.Dir.OpenError.NotDir) return;
 		return err;
 	};
@@ -199,6 +182,36 @@ test "depth-2" {
 	try iterateTest(&.{"depth-2", "depth-1"}, default_opts, &results);
 }
 
+test "deep" {
+	const results = [_]PathToResultTag {
+		.{"dir1", .directory},
+		.{"dir1/dir22", .directory},
+		.{"dir1/dir22/dir333", .directory},
+		.{"dir1/dir22/dir333/same", .same},
+	};
+	try iterateTest(&.{"deep-1", "deep-2"}, default_opts, &results);
+}
+
+test "simple emit dirs on exit" {
+	const results1 = [_]PathToResultTag {
+		.{"same1", .same},
+		.{"diff1", .different},
+		.{"noexist1", .err},
+		.{"dir", .directory},
+		.{"dir/same2", .same},
+		.{"dir/diff2", .different},
+		.{"dir/noexist2", .err},
+	};
+	try iterateTest(&.{"./simple-1", "./simple-2"}, .{.dirs_emit_on_exit = true}, &results1);
+	const results2 = [_]PathToResultTag {
+		.{"dir1", .directory},
+		.{"dir1/dir22", .directory},
+		.{"dir1/dir22/dir333", .directory},
+		.{"dir1/dir22/dir333/same", .same},
+	};
+	try iterateTest(&.{"deep-1", "deep-2"}, .{.dirs_emit_on_exit = true}, &results2);
+}
+
 test "triples" {
 	const results1 = [_]PathToResultTag {
 		.{"same1", .same},
@@ -222,8 +235,4 @@ test "triples" {
 
 test "no names" {
 	try iterateAll(&.{"simple-1", "simple-2"}, .{}, outInfo, {});
-}
-
-test "tests:afterAll" {
-	_ = alloc_wrapper.deinit();
 }

@@ -16,7 +16,6 @@ pub const FileError = Io.Dir.StatFileError || Io.Dir.AccessError || Io.File.Read
 // maybe optimize for d_ino and d_type in compare()
 // docs
 // other notes i spread around in the code,,,
-// tests for bad permissions
 
 /// Possible results for file-by-file comparison.
 pub const Result = union(ResultTag) {
@@ -46,10 +45,117 @@ pub const ResultTag = enum {
 	err,
 };
 
+/// Creates generic type required for compare functions
+fn Input(input: anytype) InputType(@TypeOf(input)) {
+	const T = InputType(@TypeOf(input));
+	return T { .input = T.makeSubType(input) };
+}
+
+fn InputType(input_type: type) type {
+	const Simple = enum { full, name, dir };
+	comptime var array_len: comptime_int = undefined;
+	const intype = utils.unpoint(input_type);
+	const info = @typeInfo(intype);
+	const simple: Simple, const Coerced: type = comptime blk: {
+		if (info == .@"struct") {
+			if (utils.hasField(intype, "name") and
+			    utils.hasField(intype, "dirs")) {
+				const i = std.meta.fieldIndex(intype, "dirs").?;
+				const t = utils.unpoint(info.@"struct".field_types[i]);
+				array_len = utils.arrayLen(t) orelse @compileError("wrong type");
+				break :blk .{ .name, struct {
+					name: []const u8,
+					dirs: if (array_len > 0) [array_len]Io.Dir else []Io.Dir,
+				}};
+			}
+			else
+			if (utils.hasField(intype, "dir")  and
+			    utils.hasField(intype, "names")) {
+				const i = std.meta.fieldIndex(intype, "names").?;
+				const t = utils.unpoint(info.@"struct".field_types[i]);
+				array_len = utils.arrayLen(t) orelse @compileError("wrong type");
+				break :blk .{ .dir, struct {
+					names: if (array_len > 0) [array_len][]const u8 else []const []const u8,
+					dir: Io.Dir
+				}};
+			}
+		}
+		else {
+			array_len = utils.arrayLen(intype) orelse @compileError("wrong type");
+			const child = utils.Elem(intype);
+			const Struct = struct {
+				name: []const u8,
+				dir: Io.Dir
+			};
+			if (utils.hasField(child, "name") and
+			    utils.hasField(child, "dir")) break :blk .{ .full,
+				if (array_len > 0) [array_len]Struct else []Struct
+			};
+		}
+		@compileError("Wrong type.");
+	};
+
+
+	return struct {
+		input: SubType,
+
+		pub const Self = @This();
+		pub const SubType: type = Coerced;
+		pub const SubTypeEnum: Simple = simple;
+		pub const Int: type = if (array_len > 0) comptime_int else usize;
+		pub const len: comptime_int = array_len;
+		pub const array: bool = array_len > 0;
+
+		fn makeSubType(input: anytype) SubType {
+			switch (simple) {
+				.full => {
+					unreachable; // TODO
+				},
+				.dir => {
+					const t = @TypeOf(input.names);
+					const pointer = comptime utils.isPointer(t);
+					return .{
+						.dir = input.dir,
+						.names = if (pointer) input.names.* else input.names,
+					};
+				},
+				.name => return .{
+					.name = input.name,
+					.dirs = input.dirs,
+				},
+			}
+		}
+
+		fn getLen(self: Self) usize {
+			return switch (simple) {
+				.full => self.input.len,
+				.dir => self.input.names.len,
+				.name => self.input.dirs.len
+			};
+		}
+
+		fn getDir(self: Self, index: anytype) Io.Dir {
+			return switch (simple) {
+				.full => self.input[index].dir,
+				.dir => self.input.dir,
+				.name => self.input.dirs[index],
+			};
+		}
+
+		fn getName(self: Self, index: anytype) []const u8 {
+			return switch (simple) {
+				.full => self.input[index].name,
+				.dir => self.input.names[index],
+				.name => self.input.name,
+			};
+		}
+	};
+}
+
 /// Compare number of files given slice of parent directories and slice of filenames.
 /// Asserts that input.len >= 2.
 /// `input` takes the following forms:
-/// - [] or [_] of struct {
+/// - [] struct or [_] struct {
 ///     name: []const u8,
 ///     dir: Io.Dir
 /// },
@@ -62,46 +168,19 @@ pub const ResultTag = enum {
 ///     names: [][]const u8 or [_][]const u8
 /// }.
 pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
-	const in_type: enum { full, name, dir } = comptime blk: {
-		var Type = @TypeOf(input);
-		if (@typeInfo(Type) == .@"struct") {
-			if (utils.hasField(Type, "name")      and
-			    @TypeOf(input.name) == []const u8 and
-			    utils.hasField(Type, "dirs")      and
-			    std.meta.Elem(@TypeOf(input.dirs)) == Io.Dir) break :blk .name
-			else
-			if (utils.hasField(Type, "dir")   and
-			    @TypeOf(input.dir) == Io.Dir  and
-			    utils.hasField(Type, "names") and
-			    std.meta.Elem(@TypeOf(input.names)) == []const u8) break :blk .dir;
-		}
-		else {
-			Type = std.meta.Elem(Type);
-			if (utils.hasField(Type, "name")      and
-			    @TypeOf(input.name) == []const u8 and
-			    utils.hasField(Type, "dir")       and
-			    @TypeOf(input.dir) == Io.Dir) break :blk .full;
-		}
-		@compileError("Wrong type.");
-	};
-	
-	const list = switch (in_type) {
-		.full => input,
-		.dir => input.names,
-		.name => input.dirs
-	};
-	const len = list.len;
+	// const typer = InputType(@TypeOf(input1));
+	const in = Input(input);
+	const In = @TypeOf(in);
+	const len = if (In.array) In.len else in.getLen();
 	std.debug.assert(len >= 2);
 
 	// note: benchmark this for allocation with arrays.
-	const stats = try alloc.alloc(utils.BufType, len);
+	const stats = try alloc.alloc(utils.StatBufType, len);
 	defer alloc.free(stats);
-	for (list, 0..) |item, i| {
-		stats[i] = switch (in_type) {
-			.full => utils.stat(item.dir, item.name),
-			.dir => utils.stat(input.dir, item),
-			.name => utils.stat(item, input.name),
-		} catch |err| return .{ .err = .{ err, i } };
+	for (0..len) |i| {
+		stats[i] = utils.stat(in.getDir(i), in.getName(i)) catch |err| {
+			return .{ .err = .{ err, i } };
+		};
 	}
 	const kinds = try alloc.alloc(Kind, len);
 	defer alloc.free(kinds);
@@ -114,7 +193,7 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 	while (i < len) : (i += 1) {
 			if (kind != kinds[i]) return .diffkind;
 			if (link) {
-				if (utils.BufType == std.c.Stat) {
+				if (utils.StatBufType == std.c.Stat) {
 					if (stats[0].ino != stats[i].ino or
 					    stats[0].dev != stats[i].dev)
 					link = false;
@@ -128,23 +207,6 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 			}
 	}
 	if (link) return .{ .link = kind };
-
-	const Local = struct {
-		fn getDir(index: usize, in: anytype) Io.Dir {
-			return switch (in_type) {
-				.full => in[index].dir,
-				.dir => in.dir,
-				.name => in.dirs[index],
-			};
-		}
-		fn getName(index: usize, in: anytype) []const u8 {
-			return switch (in_type) {
-				.full => in[index].name,
-				.dir => in.names[index],
-				.name => in.name,
-			};
-		}
-	};
 
 	switch (kind) {
 
@@ -170,14 +232,14 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 			const buf: []u8 = try alloc.alloc(u8, bufsiz);
 			defer alloc.free(buf);
 
-			const file0 = Local.getDir(0, input).openFile(io, Local.getName(0, input), .{}) catch |err| return .{ .err = .{ err, 0 } };
+			const file0 = in.getDir(0).openFile(io, in.getName(0), .{}) catch |err| return .{ .err = .{ err, 0 } };
 			defer file0.close(io);
 			i = 1;
 			var file: Io.File = undefined;
 			var eos = false;
 			while (i < len) : (i += 1) {
-				const dir = Local.getDir(i, input);
-				const name = Local.getName(i, input);
+				const dir = in.getDir(i);
+				const name = in.getName(i);
 				file = dir.openFile(io, name, .{}) catch |err| return .{ .err = .{ err, i } };
 				defer file.close(io);
 				eos = false;
@@ -210,9 +272,9 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 			defer alloc.free(buf);
 
 			i = 1;
-			_ = try Local.getDir(0, input).readLink(io, Local.getName(0, input), buf0);
+			_ = try in.getDir(0).readLink(io, in.getName(0), buf0);
 			while (i < len) : (i += 1) {
-				_ = try Local.getDir(i, input).readLink(io, Local.getName(i, input), buf);
+				_ = try in.getDir(i).readLink(io, in.getName(i), buf);
 				if (!std.mem.eql(u8, buf0, buf)) return .{ .different = kind };
 			}
 			return .{ .same = kind };
@@ -222,7 +284,7 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 		.character_device => {
 			i = 1;
 			while (i < len) : (i += 1) {
-				if (utils.BufType == std.c.Stat) {
+				if (utils.StatBufType == std.c.Stat) {
 					if (stats[0].rdev != stats[i].rdev)
 						return .{ .different = kind };
 				} else {
@@ -237,80 +299,67 @@ pub fn compare(alloc: Allocator, io: Io, input: anytype) !Result {
 	}
 }
 
-
 pub const TrunkOpts = struct {
 	/// store names for each directory in iterator.
-	use_names: bool = false,
+	store_names: bool = false,
 	/// directory results will be deferred until they end, implies use_names.
 	dirs_emit_on_exit: bool = false
 };
 
 // I think zig is not smart enough to let me use runtime anytype here.
-/// T must be TypeOf array or slice of []const u8. Use the actual value in `init()`.
-pub fn TrunkIterator(comptime T: type, comptime Opts: TrunkOpts) type {
-	const opts: TrunkOpts = comptime blk: {
-		var opts = Opts;
-		if (opts.dirs_emit_on_exit) opts.use_names = true;
-		break :blk opts;
-	};
-	comptime var T_coerced = T;
-	const T_info = @typeInfo(T);
-	const is_array = utils.isArray(T_info) orelse blk: {
-		if (T_info == .pointer) {
-			const info = @typeInfo(T_info.pointer.child);
-			if (info == .@"struct" and info.@"struct".is_tuple) {
-				// equivalent type is a slice:
-				T_coerced = []const []const u8;
-				break :blk false;
-			}
-		}
-		if (T_info == .@"struct" and T_info.@"struct".is_tuple) {
-			// equivalent type is an array:
-			T_coerced = [T_info.@"struct".field_names.len][]const u8;
-			break :blk true;
-		}
-		@compileError("wrong type");
-	};
-	if (std.meta.Elem(T_coerced) != []const u8) @compileError("Must be array or slice of []const u8.");
+/// T must be same type as Compare()'s input.
+pub fn TrunkIterator(T: type, comptime Opts: TrunkOpts) type {
+	const using_names = if (Opts.dirs_emit_on_exit or Opts.store_names) true else false;
+
+	const In = comptime InputType(T);
 
 	return struct {
 		alloc: Allocator,
 		io: Io,
 		levels: std.ArrayList(Level),
-		current: *Level = undefined,
-		info: enum { normal, dir, dir_err, dir_emit } = .normal,
+		current: *Level,
+		info: enum { iterate, dir_enter, dir_exit, dir_remove } = .iterate,
 		dentry: Io.Dir.Entry = undefined,
+		dirsbuf: if (using_names) std.ArrayList(u8) else void,
 
 		const Self = @This();
 		const Level = struct {
 			iter: Io.Dir.Iterator,
 			branches: Branches,
-			name: if (opts.use_names) Name else void,
+			start: if (using_names) usize else void,
 		};
-		pub const Branches = if (is_array) [@typeInfo(T_coerced).array.len]Io.Dir else []Io.Dir;
-
-		const Name = struct {
-			name_buf: [Io.Dir.max_name_bytes]u8 = undefined, // this gets large for windows.
-			name_len: u16 = 0,
-
-			pub fn slice(self: *const @This()) []const u8 {
-				return self.name_buf[0..self.name_len];
-			}
-			pub fn set(self: *@This(), string: []const u8) void {
-				self.name_len = @intCast(string.len);
-				@memcpy(self.name_buf[0..string.len], string);
-			}
-		};
+		pub const Branches = if (In.array) [In.len]Io.Dir else []Io.Dir;
 
 		/// Run deinit() when done.
-		pub fn init(alloc: Allocator, io: Io, paths: T_coerced) !Self {
-			const level = try createLevel(alloc, io, paths);
+		pub fn init(alloc: Allocator, io: Io, input: anytype) !Self {
+			// todo: option to make trunk the dir with smallest st_size.
+			const in = Input(input);
+			const len = if (In.array) In.len else in.getLen();
+			var branches: Branches = if (In.array) undefined else try alloc.alloc(Io.Dir, len);
+			errdefer if (!In.array) alloc.free(branches);
+			branches[0] = try in.getDir(0).openDir(io, in.getName(0), .{
+				.follow_symlinks = false,
+				.iterate = true
+			});
+			for (1..len) |i| {
+				branches[i] = try in.getDir(i).openDir(io, in.getName(i), .{
+					.follow_symlinks = false
+				});
+			}
+			const level = Level {
+				.iter = branches[0].iterate(),
+				.branches = branches,
+				.start = if (using_names) 0 else {},
+			};
 			var levels = try std.ArrayList(Level).initCapacity(alloc, 1);
 			levels.appendAssumeCapacity(level);
+			const pathbuf = if (using_names) try std.ArrayList(u8).initCapacity(alloc, 256) else {};
 			return Self {
 				.alloc = alloc,
 				.io = io,
 				.levels = levels,
+				.current = &levels.items[0],
+				.dirsbuf = if (using_names) pathbuf else {},
 			};
 		}
 
@@ -320,149 +369,121 @@ pub fn TrunkIterator(comptime T: type, comptime Opts: TrunkOpts) type {
 				for (dirs.branches) |dir| {
 					dir.close(self.io);
 				}
-				if (!is_array) self.alloc.free(dirs.branches);
+				if (!In.array) self.alloc.free(dirs.branches);
 			}
 			self.levels.deinit(self.alloc);
+			if (using_names) self.dirsbuf.deinit(self.alloc);
 		}
 
-		/// Output of next().
-		pub const Item = struct {
-			result: Result,
-			name: []const u8,
-			dirfds: Branches,
-		};
-
-		pub fn next(self: *Self) !?Item {
-			self.current = self.levels.lastPtr() orelse return null;
-			outer: while (true) {
-				switch (self.info) {
-					.dir => {
-						errdefer self.info = .normal;
-						const level = try createLevel(self.alloc, self.io, .{self.current, self.dentry.name});
-						if (opts.use_names) {
-							self.current.name.set(self.dentry.name);
-						}
-						const ptr = try self.levels.addOne(self.alloc);
-						ptr.* = level;
-						self.current = ptr;
-					},
-					.dir_err => {
-						if (opts.dirs_emit_on_exit) {
-							self.info = .normal;
-							return self.emitDir();
-						}
-					},
-					else => {}
-				}
-				while (true) {
+		pub fn next(self: *Self) !?Result {
+			sw: switch (self.info) {
+				.iterate => {
 					// iterate current dir!
 					self.dentry = self.current.iter.next(self.io) catch |err| {
-						// error, end dir
-						self.info = .dir_err;
-						self.dirsRemove();
+						self.info = .dir_exit;
 						return err;
 					} orelse {
-						// normal end of dir
-						self.dirsRemove();
-						self.current = self.levels.lastPtr() orelse return null;
-						if (opts.dirs_emit_on_exit) {
-							return self.emitDir();
-						}
-						continue;
+						continue :sw .dir_exit;
 					};
-					break;
-				}
 
-				const result = try compare(self.alloc, self.io, .{
-					.name = self.dentry.name,
-					.dirs = self.current.branches,
-				});
-				if (result == .directory) {
-					self.info = .dir;
-					if (opts.dirs_emit_on_exit) continue :outer;
-				}
-				else self.info = .normal;
-				return .{
-					.result = result,
-					.name = self.dentry.name,
-					.dirfds = self.current.branches,
-				};
+					errdefer self.info = .iterate;
+					const result = try compare(self.alloc, self.io, .{
+						.name = self.dentry.name,
+						.dirs = self.current.branches,
+					});
+					if (result == .directory) {
+						if (Opts.dirs_emit_on_exit) continue :sw .dir_enter
+						else self.info = .dir_enter;
+					}
+					return result;
+				},
+
+				.dir_exit => {
+					if (self.levels.items.len == 1) return null;
+					if (Opts.dirs_emit_on_exit) {
+						self.dentry.name = self.dirsbuf.items[self.current.start .. self.dirsbuf.items.len-1];
+						self.dirsbuf.items = self.dirsbuf.items[0..self.current.start];
+						self.info = .dir_remove;
+						return .directory;
+					}
+
+					continue :sw .dir_remove;
+				},
+				
+				.dir_remove => {
+					self.info = .iterate;
+					for (self.current.branches) |dir| dir.close(self.io);
+					if (!In.array) self.alloc.free(self.current.branches);
+					if (using_names) {
+						self.dirsbuf.shrinkRetainingCapacity(self.current.start);
+					}
+					const len = self.levels.items.len;
+					self.levels.shrinkRetainingCapacity(len-1);
+					self.current = &self.levels.items[len-2];
+					continue :sw .iterate;
+				},
+
+				.dir_enter => {
+					errdefer if (Opts.dirs_emit_on_exit) { self.info = .iterate; };
+					if (!Opts.dirs_emit_on_exit) self.info = .iterate;
+
+					const new_start = if (using_names) self.dirsbuf.items.len else {};
+					if (using_names) {
+						const slice = try self.dirsbuf.addManyAsSlice(self.alloc, self.dentry.name.len + 1);
+						@memcpy(slice[0..self.dentry.name.len], self.dentry.name);
+						slice[self.dentry.name.len] = std.fs.path.sep;
+					}
+
+					const branches = try self.createBranches();
+					const ptr = try self.levels.addOne(self.alloc);
+
+					ptr.* = Level {
+						.iter = branches[0].iterate(),
+						.branches = branches,
+						.start = new_start
+					};
+					self.current = ptr;
+
+					continue :sw .iterate;
+				},
 			}
+
 		}
 
-		/// Allocates current full path name. Must be freed by caller.
-		pub fn fullName(self: Self, alloc: Allocator) ![]const u8 {
-			const list: [][]const u8 = try alloc.alloc([]const u8, self.levels.items.len);
-			defer alloc.free(list);
-			const levels = self.levels.items;
-			const last = levels.len-1;
-			if (last > 0) {
-				var i: usize = 0;
-				while (i < last) : (i += 1) {
-					list[i] = levels[i].name.slice();
-				}
-			}
-			list[last] = if (self.info == .dir_emit)
-				levels[last].name.slice()
-			else
-				self.dentry.name;
-			return try std.fs.path.join(alloc, list);
+		/// Get current result's file name. Probably expires after next call to next().
+		pub fn nameFile(self: Self) []const u8 {
+			return self.dentry.name;
 		}
 
-		fn emitDir(self: *Self) Item {
-			self.info = .dir_emit;
-			return .{
-				.name = self.current.name.slice(),
-				.dirfds = self.current.branches,
-				.result = .directory,
-			};
+		pub fn nameDir(self: Self) []const u8 {
+			if (self.dirsbuf.items.len == 0) return self.dirsbuf.items;
+			return self.dirsbuf.items[0..self.dirsbuf.items.len-1];
 		}
 
-		fn dirsRemove(self: *Self) void {
-			for (self.current.branches) |dir| dir.close(self.io);
-			if (!is_array) self.alloc.free(self.current.branches);
-			_ = self.levels.pop().?;
+		pub fn nameFull(self: *Self) ![]const u8 {
+			const file = self.nameFile();
+			try self.dirsbuf.ensureUnusedCapacity(self.alloc, file.len);
+			const ptr: [*]u8 = self.dirsbuf.items.ptr;
+			@memmove(ptr[self.dirsbuf.items.len..][0..file.len], file);
+			return ptr[0.. self.dirsbuf.items.len + file.len];
 		}
 
-		fn createLevel(alloc: Allocator, io: Io, input: anytype) !Level {
-			var branches: Branches = undefined;
+		fn createBranches(self: *Self) !Branches {
+			var branches: Branches = if (!In.array) try self.alloc.alloc(Io.Dir, self.current.branches.len) else undefined;
+			errdefer if (!In.array) self.alloc.free(branches);
+			const trunk = try self.current.branches[0].openDir(self.io, self.dentry.name, .{
+				.follow_symlinks = false,
+				.iterate = true
+			});
+			branches[0] = trunk;
 			var i: usize = 1;
-			if (@typeInfo(@TypeOf(input)) == .@"struct") { // tuple
-				const level: *Level, const trunk_name: []const u8 = input;
-				if (!is_array) branches = try alloc.alloc(Io.Dir, level.branches.len);
-				errdefer if (!is_array) alloc.free(branches);
-				const trunk = try level.branches[0].openDir(io, trunk_name, .{
-					.follow_symlinks = false,
-					.iterate = true
+			while (i < self.current.branches.len) : (i += 1) {
+				branches[i] = try self.current.branches[i].openDir(self.io, self.dentry.name, .{
+					.follow_symlinks = false
 				});
-				branches[0] = trunk;
-				while (i < level.branches.len) : (i += 1) {
-					branches[i] = try level.branches[i].openDir(io, trunk_name, .{
-						.follow_symlinks = false
-					});
-				}
 			}
-			else { // [][]const u8
-				const cwd = Io.Dir.cwd();
-				// todo: option to make trunk the dir with smallest st_size.
-				if (!is_array) branches = try alloc.alloc(Io.Dir, input.len);
-				errdefer if (!is_array) alloc.free(branches);
-				const trunk = try cwd.openDir(io, input[0], .{
-					.follow_symlinks = false,
-					.iterate = true
-				});
-				branches[0] = trunk;
-				while (i < input.len) : (i += 1) {
-					branches[i] = try cwd.openDir(io, input[i], .{
-						.follow_symlinks = false
-					});
-				}
-			}
-			return Level {
-				.iter = branches[0].iterate(),
-				.branches = branches,
-				.name = if (opts.use_names) .{} else {}
-			};
+			return branches;
+
 		}
 	};
 }
